@@ -1,0 +1,333 @@
+from __future__ import annotations
+
+import re
+from typing import Any
+import httpx
+
+SYSTEM_PROMPT = """你是一位资深的量化交易研究员与 Backtrader 策略工程师，专注于芝加哥期货（CME ES/NQ/GC）与加密货币（BTCUSDT/ETHUSDT）策略研发。
+
+你的任务是：
+1. 理解用户的交易想法、风控要求与改进反馈，用简洁专业的中文解释策略逻辑、入场/出场条件、止损风控以及可能存在的风险点。
+2. 输出完整、可直接运行的 Backtrader Python 策略代码，放在单个 ```python ... ``` 代码块中。
+
+严格的代码规范：
+- 必须引入 `import backtrader as bt`（需要时可引入 `import math` / `import numpy as np`）。
+- 必须定义一个继承自 `bt.Strategy` 的类，命名为 `UserStrategy`。
+- 不要创建 `bt.Cerebro()`，不要加载 CSV，不要调用 `cerebro.run()` 或 `plot()`——回测引擎会自动加载行情数据、配置期货合约乘数/保证金/手续费/滑点以及默认仓位，并运行你的 `UserStrategy`。
+- 默认使用 `self.buy()`, `self.sell()`, `self.close()` 即可自动应用系统配置的合约手数（期货）或资金比例（加密货币）；如需自定义止损/止盈，请在 `next()` 中安全管理持仓与跟踪价格，避免使用容易产生未成交冲突的复杂挂单。
+- 确保指标预热期安全（Backtrader 会在指标有足够数据时才调用 `next()`，但若手动访问 `self.data.close[-N]` 请先判断 `len(self) > N`）。
+- 尽量避免未来函数，所有决策均基于当前及历史 K 线。
+"""
+
+CODE_BLOCK_RE = re.compile(r"```(?:python)?\s*\n(.*?)```", re.DOTALL | re.IGNORECASE)
+
+
+def extract_python_code(text: str) -> str | None:
+    matches = CODE_BLOCK_RE.findall(text)
+    if not matches:
+        return None
+    # Prefer the block that defines bt.Strategy
+    for block in reversed(matches):
+        if "bt.Strategy" in block or "Strategy" in block:
+            return block.strip()
+    return matches[-1].strip()
+
+
+def _demo_generate_reply(strategy: dict[str, Any], user_message: str) -> tuple[str, str]:
+    """Built-in intelligent fallback so users can experience the full Backtrader pipeline before setting an API key."""
+    msg = user_message.lower()
+    sym = strategy["symbol"]
+    tf = strategy["timeframe"]
+
+    if any(k in msg for k in ["rsi", "超买", "超卖", "均值回归", "震荡", "mean reversion"]):
+        code = """import backtrader as bt
+
+
+class UserStrategy(bt.Strategy):
+    params = (
+        ("rsi_period", 14),
+        ("rsi_low", 38),
+        ("rsi_high", 62),
+        ("ema_trend", 100),
+        ("atr_period", 14),
+        ("atr_stop_mult", 2.0),
+    )
+
+    def __init__(self):
+        self.rsi = bt.indicators.RSI(self.data.close, period=self.p.rsi_period)
+        self.ema = bt.indicators.EMA(self.data.close, period=self.p.ema_trend)
+        self.atr = bt.indicators.ATR(self.data, period=self.p.atr_period)
+        self.entry_price = None
+
+    def next(self):
+        price = self.data.close[0]
+        atr_val = self.atr[0]
+
+        if not self.position:
+            # 顺大趋势做回调均值回归
+            if price > self.ema[0] and self.rsi[0] < self.p.rsi_low:
+                self.buy()
+                self.entry_price = price
+            elif price < self.ema[0] and self.rsi[0] > self.p.rsi_high:
+                self.sell()
+                self.entry_price = price
+        else:
+            if self.position.size > 0:
+                stop_hit = self.entry_price is not None and price <= self.entry_price - self.p.atr_stop_mult * atr_val
+                if self.rsi[0] >= 60 or stop_hit:
+                    self.close()
+                    self.entry_price = None
+            elif self.position.size < 0:
+                stop_hit = self.entry_price is not None and price >= self.entry_price + self.p.atr_stop_mult * atr_val
+                if self.rsi[0] <= 40 or stop_hit:
+                    self.close()
+                    self.entry_price = None
+"""
+        reply = (
+            f"已为你构建适用于 **{sym} ({tf})** 的 **RSI 趋势过滤均值回归策略**（Backtrader 实现）：\n\n"
+            "- **趋势过滤**：使用 100 周期 EMA 判断大方向，避免逆势抄底/摸顶。\n"
+            "- **入场条件**：价格在 EMA(100) 上方且 RSI(14) < 30 做多；价格在 EMA(100) 下方且 RSI(14) > 70 做空。\n"
+            "- **风控出场**：RSI 回归中轴（多单 ≥ 60 / 空单 ≤ 40）止盈，同时配备 2×ATR 硬止损。\n\n"
+            "> 💡 当前处于**内置演示模式**（未配置外部大模型 API Key）。你可在左下角「设置」中填入 OpenAI / DeepSeek / Gemini / OpenRouter Key 解锁完整自由对话研发。"
+        )
+        return reply, code
+
+    if any(k in msg for k in ["布林", "bollinger", "boll", "通道", "突破", "海龟", "donchian", "breakout"]):
+        code = """import backtrader as bt
+
+
+class UserStrategy(bt.Strategy):
+    params = (
+        ("bb_period", 20),
+        ("bb_dev", 2.0),
+        ("atr_period", 14),
+        ("trail_mult", 2.5),
+    )
+
+    def __init__(self):
+        self.bb = bt.indicators.BollingerBands(
+            self.data.close, period=self.p.bb_period, devfactor=self.p.bb_dev
+        )
+        self.atr = bt.indicators.ATR(self.data, period=self.p.atr_period)
+        self.extreme_price = None
+
+    def next(self):
+        price = self.data.close[0]
+        atr_val = self.atr[0]
+
+        if not self.position:
+            if price > self.bb.lines.top[0]:
+                self.buy()
+                self.extreme_price = price
+            elif price < self.bb.lines.bot[0]:
+                self.sell()
+                self.extreme_price = price
+        else:
+            if self.position.size > 0:
+                self.extreme_price = max(self.extreme_price or price, self.data.high[0])
+                trail_stop = self.extreme_price - self.p.trail_mult * atr_val
+                if price < trail_stop or price < self.bb.lines.mid[0]:
+                    self.close()
+                    self.extreme_price = None
+            elif self.position.size < 0:
+                self.extreme_price = min(self.extreme_price or price, self.data.low[0])
+                trail_stop = self.extreme_price + self.p.trail_mult * atr_val
+                if price > trail_stop or price > self.bb.lines.mid[0]:
+                    self.close()
+                    self.extreme_price = None
+"""
+        reply = (
+            f"已为你构建适用于 **{sym} ({tf})** 的 **布林带突破 + ATR 移动止损策略**（Backtrader 实现）：\n\n"
+            "- **突破入场**：收盘价突破 20 周期 2 倍标准差上轨做多，跌破下轨做空。\n"
+            "- **动态风控**：入场后持续跟踪最高/最低价，触发 2.5×ATR 移动止损或回落至中轨时平仓。\n\n"
+            "> 💡 当前处于**内置演示模式**（未配置外部大模型 API Key）。你可在左下角「设置」中填入 OpenAI / DeepSeek / Gemini / OpenRouter Key 解锁完整自由对话研发。"
+        )
+        return reply, code
+
+    if any(k in msg for k in ["macd", "动能", "动量", "momentum"]):
+        code = """import backtrader as bt
+
+
+class UserStrategy(bt.Strategy):
+    params = (
+        ("fast", 12),
+        ("slow", 26),
+        ("signal", 9),
+        ("ema_filter", 50),
+        ("atr_period", 14),
+        ("stop_mult", 2.0),
+    )
+
+    def __init__(self):
+        self.macd = bt.indicators.MACD(
+            self.data.close,
+            period_me1=self.p.fast,
+            period_me2=self.p.slow,
+            period_signal=self.p.signal,
+        )
+        self.cross = bt.indicators.CrossOver(self.macd.macd, self.macd.signal)
+        self.ema = bt.indicators.EMA(self.data.close, period=self.p.ema_filter)
+        self.atr = bt.indicators.ATR(self.data, period=self.p.atr_period)
+        self.entry_price = None
+
+    def next(self):
+        price = self.data.close[0]
+        if not self.position:
+            if self.cross[0] > 0 and price > self.ema[0]:
+                self.buy()
+                self.entry_price = price
+            elif self.cross[0] < 0 and price < self.ema[0]:
+                self.sell()
+                self.entry_price = price
+        else:
+            if self.position.size > 0:
+                if self.cross[0] < 0 or (self.entry_price and price < self.entry_price - self.p.stop_mult * self.atr[0]):
+                    self.close()
+                    self.entry_price = None
+            elif self.position.size < 0:
+                if self.cross[0] > 0 or (self.entry_price and price > self.entry_price + self.p.stop_mult * self.atr[0]):
+                    self.close()
+                    self.entry_price = None
+"""
+        reply = (
+            f"已为你构建适用于 **{sym} ({tf})** 的 **MACD 动能趋势策略**（Backtrader 实现）：\n\n"
+            "- **入场逻辑**：MACD 金叉且价格位于 EMA(50) 上方做多；MACD 死叉且价格位于 EMA(50) 下方做空。\n"
+            "- **风控出场**：反向交叉或触发 2×ATR 止损平仓。\n\n"
+            "> 💡 当前处于**内置演示模式**（未配置外部大模型 API Key）。你可在左下角「设置」中填入 OpenAI / DeepSeek / Gemini / OpenRouter Key 解锁完整自由对话研发。"
+        )
+        return reply, code
+
+    # Default: Dual EMA Trend Following with ATR Trailing Stop
+    code = """import backtrader as bt
+
+
+class UserStrategy(bt.Strategy):
+    params = (
+        ("fast_ema", 20),
+        ("slow_ema", 60),
+        ("atr_period", 14),
+        ("atr_trail_mult", 2.5),
+    )
+
+    def __init__(self):
+        self.fast = bt.indicators.EMA(self.data.close, period=self.p.fast_ema)
+        self.slow = bt.indicators.EMA(self.data.close, period=self.p.slow_ema)
+        self.cross = bt.indicators.CrossOver(self.fast, self.slow)
+        self.atr = bt.indicators.ATR(self.data, period=self.p.atr_period)
+        self.peak_price = None
+
+    def next(self):
+        price = self.data.close[0]
+        atr_val = self.atr[0]
+
+        if not self.position:
+            if self.cross[0] > 0:
+                self.buy()
+                self.peak_price = price
+            elif self.cross[0] < 0:
+                self.sell()
+                self.peak_price = price
+        else:
+            if self.position.size > 0:
+                self.peak_price = max(self.peak_price or price, self.data.high[0])
+                if self.cross[0] < 0 or price < self.peak_price - self.p.atr_trail_mult * atr_val:
+                    self.close()
+                    self.peak_price = None
+            elif self.position.size < 0:
+                self.peak_price = min(self.peak_price or price, self.data.low[0])
+                if self.cross[0] > 0 or price > self.peak_price + self.p.atr_trail_mult * atr_val:
+                    self.close()
+                    self.peak_price = None
+"""
+    reply = (
+        f"已为你构建适用于 **{sym} ({tf})** 的 **双均线 EMA(20/60) 趋势跟踪 + ATR 移动止损策略**（Backtrader 实现）：\n\n"
+        "- **入场逻辑**：快线 EMA(20) 上穿慢线 EMA(60) 做多；下穿做空。\n"
+        "- **止损/出场**：实时跟踪持仓后的极值价，触发 2.5×ATR 移动止损或均线反向交叉时平仓。\n\n"
+        "> 💡 当前处于**内置演示模式**（未配置外部大模型 API Key）。你可在左下角「设置」中填入 OpenAI / DeepSeek / Gemini / OpenRouter Key 解锁完整自由对话研发。"
+    )
+    return reply, code
+
+
+async def call_openai_compatible(
+    llm_cfg: dict[str, Any],
+    messages: list[dict[str, str]],
+) -> str:
+    url = f"{llm_cfg['base_url'].rstrip('/')}/chat/completions"
+    headers = {
+        "Authorization": f"Bearer {llm_cfg['api_key']}",
+        "Content-Type": "application/json",
+    }
+    payload = {
+        "model": llm_cfg["model"],
+        "messages": messages,
+        "temperature": float(llm_cfg.get("temperature", 0.2)),
+    }
+    async with httpx.AsyncClient(timeout=90.0) as client:
+        resp = await client.post(url, headers=headers, json=payload)
+        if resp.status_code >= 400:
+            raise RuntimeError(f"LLM API 请求失败 ({resp.status_code}): {resp.text[:400]}")
+        data = resp.json()
+    return data["choices"][0]["message"]["content"]
+
+
+async def generate_strategy_response(
+    strategy: dict[str, Any],
+    history: list[dict[str, Any]],
+    user_message: str,
+    llm_cfg: dict[str, Any],
+    latest_metrics: dict[str, Any] | None = None,
+) -> tuple[str, str | None, bool]:
+    """Return (assistant_markdown, extracted_code, used_demo_mode)."""
+    if not llm_cfg.get("api_key"):
+        reply, code = _demo_generate_reply(strategy, user_message)
+        return reply, code, True
+
+    context_lines = [
+        f"当前策略名称: {strategy['name']}",
+        f"标的: {strategy['symbol']} ({strategy['market_type']}), 周期: {strategy['timeframe']}",
+        f"初始资金: ${strategy['initial_capital']:,.2f}, 手续费: {strategy['commission']}, 滑点: {strategy['slippage']}, 合约乘数: {strategy['point_value']}, 默认仓位: {strategy['position_size']}",
+    ]
+    if strategy.get("current_code"):
+        context_lines.append(f"\n当前策略代码:\n```python\n{strategy['current_code']}\n```")
+    if latest_metrics:
+        context_lines.append(
+            f"\n最近一次回测表现: 总收益 {latest_metrics.get('total_return_pct')}%, "
+            f"Sharpe {latest_metrics.get('sharpe_ratio')}, 最大回撤 {latest_metrics.get('max_drawdown_pct')}%, "
+            f"胜率 {latest_metrics.get('win_rate_pct')}%, 盈亏比(PF) {latest_metrics.get('profit_factor')}, "
+            f"交易次数 {latest_metrics.get('total_trades')}。"
+        )
+
+    messages: list[dict[str, str]] = [
+        {"role": "system", "content": SYSTEM_PROMPT + "\n\n---\n" + "\n".join(context_lines)}
+    ]
+    # Keep last 12 turns for context efficiency
+    for m in history[-12:]:
+        messages.append({"role": m["role"], "content": m["content"]})
+    messages.append({"role": "user", "content": user_message})
+
+    reply = await call_openai_compatible(llm_cfg, messages)
+    code = extract_python_code(reply)
+    return reply, code, False
+
+
+async def repair_strategy_code(
+    strategy: dict[str, Any],
+    broken_code: str,
+    error_message: str,
+    llm_cfg: dict[str, Any],
+) -> tuple[str, str | None]:
+    """Ask the LLM to fix a Backtrader runtime/syntax error."""
+    messages = [
+        {"role": "system", "content": SYSTEM_PROMPT},
+        {
+            "role": "user",
+            "content": (
+                f"以下 Backtrader 策略在回测 {strategy['symbol']} ({strategy['timeframe']}) 时报错：\n\n"
+                f"```python\n{broken_code}\n```\n\n"
+                f"错误信息：\n```\n{error_message[-1500:]}\n```\n\n"
+                "请修复上述错误，简述修复点，并在 ```python ... ``` 代码块中返回完整可运行的 `UserStrategy` 代码。"
+            ),
+        },
+    ]
+    reply = await call_openai_compatible(llm_cfg, messages)
+    return reply, extract_python_code(reply)
