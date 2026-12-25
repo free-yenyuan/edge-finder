@@ -483,7 +483,18 @@ export function DataCenterView({
                         return (
                           <div key={d.filename} className="dc-row-wrap">
                             <div className="dc-row mono">
-                              <span className="dc-row-tf">{d.timeframe}</span>
+                              <span className="dc-row-tf">
+                                {d.timeframe}
+                                {d.data_level === "L2" && (
+                                  <span
+                                    className="oos-mode-pill oos"
+                                    style={{ marginLeft: 5, fontSize: 9.5, padding: "1px 5px" }}
+                                    title={`Level 2 盘口深度数据（${d.l2_depth || 1} 档，${d.l2_columns || 0} 个盘口列）`}
+                                  >
+                                    L2{d.l2_depth ? `·${d.l2_depth}档` : ""}
+                                  </span>
+                                )}
+                              </span>
                               <div className="dc-row-range-highlight">
                                 <CalendarRange
                                   size={13}

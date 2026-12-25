@@ -98,45 +98,152 @@ TF_SECONDS = {
 BINANCE_INTERVALS = {"1s", "1m", "3m", "5m", "15m", "30m", "1h", "4h", "1d"}
 
 
+import re
+
+L2_BID_PX_RE = re.compile(r"^(?:bid_px_(\d+)|bid_price_?(\d+)|bid(\d+)|b_px_(\d+))$")
+L2_ASK_PX_RE = re.compile(r"^(?:ask_px_(\d+)|ask_price_?(\d+)|ask(\d+)|a_px_(\d+))$")
+L2_BID_SZ_RE = re.compile(r"^(?:bid_sz_(\d+)|bid_size_?(\d+)|bid_qty_?(\d+)|bid_vol_?(\d+)|b_sz_(\d+))$")
+L2_ASK_SZ_RE = re.compile(r"^(?:ask_sz_(\d+)|ask_size_?(\d+)|ask_qty_?(\d+)|ask_vol_?(\d+)|a_sz_(\d+))$")
+L2_EXTRA_NAMES = {
+    "spread", "mid", "mid_price", "microprice", "ofi", "obi", "imbalance",
+    "order_imbalance", "book_imbalance", "delta", "cvd", "buy_vol", "sell_vol",
+    "buy_volume", "sell_volume", "bid_depth", "ask_depth", "vwap",
+}
+L2_SUM_AGG_NAMES = {"ofi", "delta", "buy_vol", "sell_vol", "buy_volume", "sell_volume"}
+
+
+def detect_l2_schema(columns: list[str]) -> dict[str, Any]:
+    """Detect Level 2 orderbook depth columns & microstructure columns from any schema."""
+    bid_px: list[tuple[int, str]] = []
+    ask_px: list[tuple[int, str]] = []
+    bid_sz: list[tuple[int, str]] = []
+    ask_sz: list[tuple[int, str]] = []
+    extra: list[str] = []
+
+    core = {"timestamp", "open", "high", "low", "close", "volume"}
+    for col in columns:
+        low = str(col).strip().lower()
+        if low in core:
+            continue
+        m = L2_BID_PX_RE.match(low)
+        if m:
+            idx = int(next(g for g in m.groups() if g is not None))
+            bid_px.append((idx, col))
+            continue
+        m = L2_ASK_PX_RE.match(low)
+        if m:
+            idx = int(next(g for g in m.groups() if g is not None))
+            ask_px.append((idx, col))
+            continue
+        m = L2_BID_SZ_RE.match(low)
+        if m:
+            idx = int(next(g for g in m.groups() if g is not None))
+            bid_sz.append((idx, col))
+            continue
+        m = L2_ASK_SZ_RE.match(low)
+        if m:
+            idx = int(next(g for g in m.groups() if g is not None))
+            ask_sz.append((idx, col))
+            continue
+        if (
+            low in L2_EXTRA_NAMES
+            or low.startswith(("bid_", "ask_", "ofi", "obi", "l2_", "mbp_"))
+        ):
+            extra.append(col)
+
+    bid_px.sort(key=lambda x: x[0])
+    ask_px.sort(key=lambda x: x[0])
+    bid_sz.sort(key=lambda x: x[0])
+    ask_sz.sort(key=lambda x: x[0])
+
+    depth = max(len(bid_px), len(ask_px), len(bid_sz), len(ask_sz))
+    all_l2 = [c for _, c in bid_px + ask_px + bid_sz + ask_sz] + extra
+    return {
+        "is_l2": depth > 0 or len(extra) > 0,
+        "depth_levels": depth,
+        "bid_px_cols": [c for _, c in bid_px],
+        "ask_px_cols": [c for _, c in ask_px],
+        "bid_sz_cols": [c for _, c in bid_sz],
+        "ask_sz_cols": [c for _, c in ask_sz],
+        "extra_cols": extra,
+        "all_l2_cols": all_l2,
+    }
+
+
 def normalize_ohlcv_df(df: pd.DataFrame) -> pd.DataFrame:
-    """Normalize arbitrary CSV/Parquet OHLCV column names into standard schema."""
+    """Normalize arbitrary CSV/Parquet OHLCV + Level 2 orderbook columns into standard schema."""
     col_map: dict[str, str] = {}
     for col in df.columns:
         low = str(col).strip().lower()
-        if low in {"timestamp", "datetime", "date", "time", "open_time", "dt"} and "timestamp" not in col_map.values():
+        if low in {"timestamp", "datetime", "date", "time", "open_time", "dt", "ts_event", "ts_recv"} and "timestamp" not in col_map.values():
             col_map[col] = "timestamp"
-        elif low in {"open", "o"}:
+        elif low in {"open", "o"} and "open" not in col_map.values():
             col_map[col] = "open"
-        elif low in {"high", "h"}:
+        elif low in {"high", "h"} and "high" not in col_map.values():
             col_map[col] = "high"
-        elif low in {"low", "l"}:
+        elif low in {"low", "l"} and "low" not in col_map.values():
             col_map[col] = "low"
-        elif low in {"close", "c", "adj close", "adj_close"} and "close" not in col_map.values():
+        elif low in {"close", "c", "adj close", "adj_close", "price", "last"} and "close" not in col_map.values():
             col_map[col] = "close"
-        elif low in {"volume", "vol", "v"} and "volume" not in col_map.values():
+        elif low in {"volume", "vol", "v", "size"} and "volume" not in col_map.values():
             col_map[col] = "volume"
 
     df = df.rename(columns=col_map)
-    required = ["timestamp", "open", "high", "low", "close"]
-    missing = [c for c in required if c not in df.columns]
-    if missing:
-        raise ValueError(f"数据文件缺少必要列: {missing}（需要 timestamp/date, open, high, low, close）")
+    if "timestamp" not in df.columns:
+        raise ValueError("数据文件缺少时间列（需要 timestamp / datetime / date / ts_event）")
+
+    l2 = detect_l2_schema(list(df.columns))
+
+    # Pure Level 2 file without OHLC: synthesize mid-price from best bid/ask
+    if any(c not in df.columns for c in ("open", "high", "low", "close")):
+        if l2["bid_px_cols"] and l2["ask_px_cols"]:
+            b0 = pd.to_numeric(df[l2["bid_px_cols"][0]], errors="coerce")
+            a0 = pd.to_numeric(df[l2["ask_px_cols"][0]], errors="coerce")
+            mid = (b0 + a0) * 0.5
+            for c in ("open", "high", "low", "close"):
+                if c not in df.columns:
+                    df[c] = mid
+        elif "close" in df.columns:
+            for c in ("open", "high", "low"):
+                if c not in df.columns:
+                    df[c] = df["close"]
+        else:
+            missing = [c for c in ("open", "high", "low", "close") if c not in df.columns]
+            raise ValueError(
+                f"数据文件缺少必要价格列: {missing}（需要 open/high/low/close 或 L2 盘口 bid_px_00 & ask_px_00）"
+            )
 
     if "volume" not in df.columns:
-        df["volume"] = 0.0
+        if l2["bid_sz_cols"] and l2["ask_sz_cols"]:
+            df["volume"] = (
+                pd.to_numeric(df[l2["bid_sz_cols"][0]], errors="coerce").fillna(0)
+                + pd.to_numeric(df[l2["ask_sz_cols"][0]], errors="coerce").fillna(0)
+            )
+        else:
+            df["volume"] = 0.0
 
-    # Parse timestamp (handle epoch ms, epoch s, or ISO string)
+    # Parse timestamp (handle epoch ns, epoch ms, epoch s, or ISO string)
     ts = df["timestamp"]
     if pd.api.types.is_numeric_dtype(ts):
-        unit = "ms" if ts.dropna().median() > 1e11 else "s"
+        med = float(ts.dropna().median()) if len(ts.dropna()) > 0 else 0.0
+        unit = "ns" if med > 1e16 else ("us" if med > 1e13 else ("ms" if med > 1e11 else "s"))
         df["timestamp"] = pd.to_datetime(ts, unit=unit, utc=False)
     else:
         df["timestamp"] = pd.to_datetime(ts, utc=False)
 
-    for col in ["open", "high", "low", "close", "volume"]:
+    core_cols = ["timestamp", "open", "high", "low", "close", "volume"]
+    for col in core_cols[1:]:
         df[col] = pd.to_numeric(df[col], errors="coerce")
 
-    df = df[["timestamp", "open", "high", "low", "close", "volume"]].dropna(subset=["timestamp", "open", "high", "low", "close"])
+    # Preserve all numeric L2 / microstructure columns cleanly
+    kept_l2: list[str] = []
+    for col in l2["all_l2_cols"]:
+        if col in df.columns and col not in core_cols:
+            if not pd.api.types.is_numeric_dtype(df[col]):
+                df[col] = pd.to_numeric(df[col], errors="coerce")
+            kept_l2.append(col)
+
+    df = df[core_cols + kept_l2].dropna(subset=["timestamp", "open", "high", "low", "close"])
     df = df.sort_values("timestamp").drop_duplicates(subset=["timestamp"]).reset_index(drop=True)
     return df
 
@@ -209,10 +316,20 @@ def load_market_data(
             and timeframe != file_tf
             and TF_SECONDS.get(timeframe, 0) > TF_SECONDS.get(file_tf, 0)
         ):
+            agg_dict: dict[str, str] = {
+                "open": "first",
+                "high": "max",
+                "low": "min",
+                "close": "last",
+                "volume": "sum",
+            }
+            for col in df.columns:
+                if col not in agg_dict and col != "timestamp":
+                    agg_dict[col] = "sum" if col.lower() in L2_SUM_AGG_NAMES else "last"
             df = (
                 df.set_index("timestamp")
                 .resample(RESAMPLE_MAP[timeframe])
-                .agg({"open": "first", "high": "max", "low": "min", "close": "last", "volume": "sum"})
+                .agg(agg_dict)
                 .dropna(subset=["open", "close"])
                 .reset_index()
             )
@@ -345,8 +462,8 @@ _DF_CACHE: dict[str, tuple[int, int, pd.DataFrame]] = {}
 
 
 def _is_already_normalized(df: pd.DataFrame) -> bool:
-    cols = list(df.columns)
-    if cols != ["timestamp", "open", "high", "low", "close", "volume"]:
+    cols = set(df.columns)
+    if not {"timestamp", "open", "high", "low", "close", "volume"}.issubset(cols):
         return False
     return (
         pd.api.types.is_datetime64_any_dtype(df["timestamp"])
@@ -477,6 +594,23 @@ def list_datasets() -> list[dict[str, Any]]:
         except Exception:
             start_ts, end_ts, bars = "", "", 0
 
+        l2_info = {"data_level": "L1", "l2_depth": 0, "l2_columns": 0}
+        try:
+            if path.suffix.lower() == ".parquet":
+                import pyarrow.parquet as pq
+                schema_cols = pq.read_schema(path).names
+            else:
+                schema_cols = list(pd.read_csv(path, nrows=0).columns)
+            l2_det = detect_l2_schema(schema_cols)
+            if l2_det["is_l2"]:
+                l2_info = {
+                    "data_level": "L2",
+                    "l2_depth": l2_det["depth_levels"],
+                    "l2_columns": len(l2_det["all_l2_cols"]),
+                }
+        except Exception:
+            pass
+
         entry = {
             "filename": path.name,
             "symbol": symbol,
@@ -487,6 +621,7 @@ def list_datasets() -> list[dict[str, Any]]:
             "start": start_ts,
             "end": end_ts,
             "size_kb": round(stat.st_size / 1024, 1),
+            **l2_info,
             **gap_info,
         }
         _DATASET_META_CACHE[cache_key] = (stat.st_mtime_ns, stat.st_size, entry)

@@ -139,6 +139,9 @@ export interface DatasetInfo {
   start: string;
   end: string;
   size_kb: number;
+  data_level?: "L1" | "L2";
+  l2_depth?: number;
+  l2_columns?: number;
   gap_count?: number;
   missing_bars?: number;
   largest_gap?: string;

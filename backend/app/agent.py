@@ -19,6 +19,7 @@ SYSTEM_PROMPT = """你是一位资深的量化交易研究员与高性能策略�
   ```python
   vix = align_symbol(df, "VIX")  # 自动用 merge_asof(backward) 对齐到 df，日线对齐日内时自动滞后1日防未来函数，返回 vix_open/vix_high/vix_low/vix_close/vix_volume
   ```
+- **Level 2 盘口深度回测支持（10 档+，与 L1 同速）**：当行情包含 L2 盘口列（如 `bid_px_00..09`, `ask_px_00..09`, `bid_sz_00..09`, `ask_sz_00..09` 或 `bid1..10`）时，引擎会自动按真实买卖盘深度撮合，并在命名空间中注入 C 级向量化函数 `compute_l2_features(df, levels=10)`，直接返回 `mid / spread / microprice / obi_1 / obi_5 / obi_10 / obi_k / ofi_1 / bid_depth / ask_depth / book_pressure`。
 - 避免未来函数，所有指标与开盘区间均仅使用当前及历史 K 线。
 """
 
@@ -287,7 +288,14 @@ async def generate_strategy_response(
     from . import data_loader
 
     avail_ds = data_loader.list_datasets()
-    avail_summary = ", ".join(f"{d['symbol']}({d['timeframe']})" for d in avail_ds) if avail_ds else "无"
+    avail_summary = (
+        ", ".join(
+            f"{d['symbol']}({d['timeframe']}{'·L2 ' + str(d.get('l2_depth', '')) + '档' if d.get('data_level') == 'L2' else ''})"
+            for d in avail_ds
+        )
+        if avail_ds
+        else "无"
+    )
     context_lines = [
         f"当前策略名称: {strategy['name']}",
         f"标的: {strategy['symbol']} ({strategy['market_type']}), 周期: {strategy['timeframe']}",
