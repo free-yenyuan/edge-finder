@@ -15,6 +15,10 @@ SYSTEM_PROMPT = """你是一位资深的量化交易研究员与高性能策略�
 - 输入 `df` 包含列：`timestamp`（datetime64）、`open`、`high`、`low`、`close`、`volume`（可能是数百万根 1m/1s K 线）。
 - 返回与 `df` 等长的目标持仓序列（`1` = 做多，`-1` = 做空，`0` = 空仓）。回测引擎会自动将信号向后平移 1 根 K 线（防未来函数），并在信号变化时按开盘价撮合、计算期货合约乘数/固定滑点/手续费或加密比例费率。
 - **严禁使用 Python `for` 循环遍历几百万行 `df`！** 必须全程使用 Pandas / NumPy 向量化运算（如 `.ewm()`, `.rolling()`, `groupby(date)`, `np.where()`, `.ffill()` 等），确保 300 万根 K 线在 1 秒内跑完。
+- **跨品种信号支持（防未来函数）**：全局命名空间已注入 `align_symbol(df, symbol, timeframe=None, prefix=None, shift_daily=True)` 与 `load_symbol(symbol, timeframe=None)`。例如：
+  ```python
+  vix = align_symbol(df, "VIX")  # 自动用 merge_asof(backward) 对齐到 df，日线对齐日内时自动滞后1日防未来函数，返回 vix_open/vix_high/vix_low/vix_close/vix_volume
+  ```
 - 避免未来函数，所有指标与开盘区间均仅使用当前及历史 K 线。
 """
 
@@ -280,9 +284,14 @@ async def generate_strategy_response(
         reply, code = _demo_generate_reply(strategy, user_message)
         return reply, code, True
 
+    from . import data_loader
+
+    avail_ds = data_loader.list_datasets()
+    avail_summary = ", ".join(f"{d['symbol']}({d['timeframe']})" for d in avail_ds) if avail_ds else "无"
     context_lines = [
         f"当前策略名称: {strategy['name']}",
         f"标的: {strategy['symbol']} ({strategy['market_type']}), 周期: {strategy['timeframe']}",
+        f"当前本地可用跨品种数据: {avail_summary}（可在 generate_signals 中直接调用 align_symbol(df, 'VIX') 等读取）",
         f"初始资金: ${strategy['initial_capital']:,.2f}, 手续费: {strategy['commission']}, 滑点: {strategy['slippage']}, 合约乘数: {strategy['point_value']}, 默认仓位: {strategy['position_size']}",
         "研发流程约束（严格两步法）：当前处于【第一步：样本内 (IS) 研发阶段】，回测仅使用数据集前半段（默认前 70%）；数据集后半段（后 30%）严格保留作为【第二步：OOS 样本外盲测】。请保持参数简洁、避免过度拟合，以便策略在 OOS 样本外保持稳健。",
     ]

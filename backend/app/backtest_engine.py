@@ -12,7 +12,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from .data_loader import load_market_data
+from .data_loader import align_cross_symbol, load_cross_symbol_data, load_market_data
 
 
 # =============================================================================
@@ -26,7 +26,33 @@ def _run_vectorized_backtest(
     split_meta: dict[str, Any],
 ) -> dict[str, Any]:
     t0 = time.perf_counter()
-    namespace: dict[str, Any] = {"np": np, "pd": pd, "math": math}
+
+    def _load_symbol(sym: str, timeframe: str | None = None) -> pd.DataFrame:
+        aux_df, _ = load_cross_symbol_data(sym, timeframe or strategy["timeframe"])
+        return aux_df.copy()
+
+    def _align_symbol(
+        primary_df: pd.DataFrame,
+        sym: str,
+        timeframe: str | None = None,
+        prefix: str | None = None,
+        shift_daily: bool = True,
+    ) -> pd.DataFrame:
+        return align_cross_symbol(
+            primary_df,
+            sym,
+            timeframe=timeframe,
+            prefix=prefix,
+            shift_daily=shift_daily,
+        )
+
+    namespace: dict[str, Any] = {
+        "np": np,
+        "pd": pd,
+        "math": math,
+        "load_symbol": _load_symbol,
+        "align_symbol": _align_symbol,
+    }
     exec(compile(code, "<strategy.py>", "exec"), namespace)
 
     gen_fn = namespace.get("generate_signals")

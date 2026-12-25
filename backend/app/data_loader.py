@@ -36,6 +36,15 @@ KNOWN_INSTRUMENTS: dict[str, dict[str, Any]] = {
         "default_commission": 2.5,
         "default_slippage": 0.10,
     },
+    "VIX": {
+        "symbol": "VIX",
+        "name": "CBOE Volatility Index (VIX / 恐慌指数)",
+        "market_type": "futures",
+        "point_value": 1000.0,
+        "tick_size": 0.05,
+        "default_commission": 2.25,
+        "default_slippage": 0.05,
+    },
     "BTCUSDT": {
         "symbol": "BTCUSDT",
         "name": "Bitcoin / USDT (Crypto)",
@@ -344,6 +353,90 @@ def _is_already_normalized(df: pd.DataFrame) -> bool:
         and pd.api.types.is_numeric_dtype(df["open"])
         and pd.api.types.is_numeric_dtype(df["close"])
     )
+
+
+def load_cross_symbol_data(
+    symbol: str,
+    timeframe: str | None = None,
+) -> tuple[pd.DataFrame, str]:
+    """Load auxiliary symbol data for cross-instrument signals.
+
+    If `timeframe` is given, tries exact/finer aggregation first; if none exists,
+    falls back to the finest available local file for that symbol (e.g. VIX_1d.csv
+    used as a regime filter for NQ_1m). Returns (df, effective_timeframe).
+    """
+    sym = symbol.upper().strip()
+    if timeframe:
+        path = _find_data_file(sym, timeframe)
+        if path is not None:
+            return load_market_data(sym, timeframe), timeframe
+
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    candidates: list[tuple[int, int, Path, str]] = []
+    for path in sorted(DATA_DIR.glob(f"{sym}_*")):
+        if path.suffix.lower() not in {".csv", ".parquet"}:
+            continue
+        parts = path.stem.split("_")
+        file_tf = parts[1] if len(parts) > 1 else "1d"
+        sec = TF_SECONDS.get(file_tf, 86400)
+        ext_rank = 1 if path.suffix.lower() == ".parquet" else 0
+        candidates.append((sec, -ext_rank, path, file_tf))
+
+    if candidates:
+        candidates.sort(key=lambda x: (x[0], x[1]))
+        _, _, _, best_tf = candidates[0]
+        return load_market_data(sym, best_tf), best_tf
+
+    for ext in (".parquet", ".csv"):
+        generic = DATA_DIR / f"{sym}{ext}"
+        if generic.exists():
+            return load_market_data(sym, "1d"), "1d"
+
+    raise FileNotFoundError(
+        f"未找到跨品种数据 {sym}。请在「本地数据源」中上传 {sym} 的 CSV/Parquet 行情文件（如 {sym}_1d.csv 或 {sym}_1h.parquet）。"
+    )
+
+
+def align_cross_symbol(
+    primary_df: pd.DataFrame,
+    symbol: str,
+    timeframe: str | None = None,
+    prefix: str | None = None,
+    shift_daily: bool = True,
+) -> pd.DataFrame:
+    """Align an auxiliary symbol onto `primary_df['timestamp']` with strict backward merge_asof (zero lookahead).
+
+    When aligning daily (1d) data onto intraday bars and `shift_daily=True`, shifts the
+    auxiliary OHLCV by 1 bar so intraday bars only see the previous completed day's close.
+    Returns a DataFrame indexed identically to `primary_df` with columns:
+    `{p}_open`, `{p}_high`, `{p}_low`, `{p}_close`, `{p}_volume`.
+    """
+    aux_df, aux_tf = load_cross_symbol_data(symbol, timeframe)
+    aux = aux_df[["timestamp", "open", "high", "low", "close", "volume"]].copy()
+
+    if shift_daily and aux_tf == "1d" and len(primary_df) >= 2:
+        med_step_s = float(primary_df["timestamp"].diff().dropna().dt.total_seconds().median())
+        if med_step_s < 43200:
+            for col in ("open", "high", "low", "close", "volume"):
+                aux[col] = aux[col].shift(1)
+
+    p = (prefix or symbol).strip().lower()
+    aux = aux.rename(
+        columns={
+            "open": f"{p}_open",
+            "high": f"{p}_high",
+            "low": f"{p}_low",
+            "close": f"{p}_close",
+            "volume": f"{p}_volume",
+        }
+    )
+
+    left = pd.DataFrame({"timestamp": pd.to_datetime(primary_df["timestamp"]).astype("datetime64[ns]")})
+    aux["timestamp"] = pd.to_datetime(aux["timestamp"]).astype("datetime64[ns]")
+    aux = aux.sort_values("timestamp").reset_index(drop=True)
+
+    merged = pd.merge_asof(left, aux, on="timestamp", direction="backward")
+    return merged.drop(columns=["timestamp"])
 
 
 def list_datasets() -> list[dict[str, Any]]:

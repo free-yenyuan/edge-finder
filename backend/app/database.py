@@ -13,6 +13,7 @@ DEFAULT_SPECS: dict[str, dict[str, Any]] = {
     "ES": {"market_type": "futures", "point_value": 50.0, "commission": 2.5, "slippage": 0.25, "position_size": 1.0},
     "NQ": {"market_type": "futures", "point_value": 20.0, "commission": 2.5, "slippage": 0.50, "position_size": 1.0},
     "GC": {"market_type": "futures", "point_value": 100.0, "commission": 2.5, "slippage": 0.10, "position_size": 1.0},
+    "VIX": {"market_type": "futures", "point_value": 1000.0, "commission": 2.25, "slippage": 0.05, "position_size": 1.0},
     "BTCUSDT": {"market_type": "crypto", "point_value": 1.0, "commission": 0.0004, "slippage": 0.0002, "position_size": 0.95},
     "ETHUSDT": {"market_type": "crypto", "point_value": 1.0, "commission": 0.0004, "slippage": 0.0002, "position_size": 0.95},
     "SOLUSDT": {"market_type": "crypto", "point_value": 1.0, "commission": 0.0004, "slippage": 0.0002, "position_size": 0.95},

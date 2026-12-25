@@ -118,6 +118,7 @@ function inferFromFilename(name: string): { symbol?: string; tf?: string } {
   else if (lower.startsWith("nq")) symbol = "NQ";
   else if (lower.startsWith("es")) symbol = "ES";
   else if (lower.startsWith("gc")) symbol = "GC";
+  else if (lower.includes("vix") || lower.startsWith("vx")) symbol = "VIX";
 
   const tfMatch = lower.match(/(?:^|[_\-.])(1s|5s|15s|30s|1m|5m|15m|30m|1h|4h|1d)(?:[_\-.]|$)/);
   return { symbol, tf: tfMatch?.[1] };

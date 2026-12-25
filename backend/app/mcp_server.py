@@ -15,9 +15,11 @@ mcp = _MCPServer(
     "edge-finder",
     instructions=(
         "EdgeFinder quantitative strategy research & high-speed backtesting MCP server. "
-        "Supports CME Futures (ES/NQ/GC) and Crypto (BTCUSDT/ETHUSDT), automatic finer-to-coarser "
-        "timeframe aggregation, 3-step IS/OOS/FULL validation, and 200x-faster NumPy vectorized "
-        "backtesting via `generate_signals(df)` (plus Backtrader `bt.Strategy` compatibility)."
+        "Supports CME Futures (ES/NQ/GC), VIX (CBOE Volatility Index), and Crypto (BTCUSDT/ETHUSDT), "
+        "automatic finer-to-coarser timeframe aggregation, 3-step IS/OOS/FULL validation, "
+        "200x-faster NumPy vectorized backtesting via `generate_signals(df)` (with built-in zero-lookahead "
+        "cross-instrument helpers `align_symbol(df, 'VIX')` and `load_symbol('VIX')`), "
+        "plus Backtrader `bt.Strategy` compatibility."
     ),
 )
 
