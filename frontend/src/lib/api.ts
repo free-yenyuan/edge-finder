@@ -139,7 +139,7 @@ export interface DatasetInfo {
   start: string;
   end: string;
   size_kb: number;
-  data_level?: "L1" | "L2";
+  data_level?: "L1" | "L2" | "MBO";
   l2_depth?: number;
   l2_columns?: number;
   gap_count?: number;
@@ -165,6 +165,106 @@ export interface McpInfo {
   stdio_config: Record<string, unknown>;
   http_command: string;
   sse_command: string;
+}
+
+export interface UploadProgress {
+  phase: "uploading" | "compiling";
+  percent: number;
+  uploadedBytes: number;
+  totalBytes: number;
+  chunkIndex: number;
+  totalChunks: number;
+  speedMbps?: number;
+  rowsProcessed?: number;
+  totalRows?: number;
+  rowsPerSec?: number;
+  barsCompiled?: number;
+  fileIndex?: number;
+  totalFiles?: number;
+  currentFile?: string;
+}
+
+export interface IngestJobStatus {
+  job_id: string;
+  status: "running" | "done" | "error";
+  phase: string;
+  file_index: number;
+  total_files: number;
+  current_file: string;
+  rows_processed: number;
+  total_rows: number;
+  percent: number;
+  bars_compiled: number;
+  rows_per_sec: number;
+  elapsed_sec: number;
+  dataset: DatasetInfo | null;
+  error: string | null;
+}
+
+function getDirectBackendBase(): string {
+  if (API_BASE) return API_BASE;
+  if (typeof window !== "undefined") {
+    const host = window.location.hostname;
+    if (host === "localhost" || host === "127.0.0.1") {
+      return `${window.location.protocol}//${host}:8000`;
+    }
+  }
+  return "";
+}
+
+async function requestDirect<T>(path: string, init?: RequestInit): Promise<T> {
+  const base = getDirectBackendBase();
+  const res = await fetch(`${base}${path}`, {
+    ...init,
+    headers: {
+      ...(init?.body instanceof FormData ? {} : { "Content-Type": "application/json" }),
+      ...(init?.headers || {}),
+    },
+  });
+  if (!res.ok) {
+    const text = await res.text();
+    let msg = text;
+    try {
+      const parsed = JSON.parse(text);
+      msg = parsed.detail || text;
+    } catch {
+      // keep raw
+    }
+    throw new Error(msg || `HTTP ${res.status}`);
+  }
+  return res.json();
+}
+
+async function pollIngestJob(
+  jobId: string,
+  totalBytes: number,
+  onProgress?: (p: UploadProgress) => void
+): Promise<{ status: string; dataset: DatasetInfo }> {
+  while (true) {
+    const job = await requestDirect<IngestJobStatus>(`/api/data/jobs/${encodeURIComponent(jobId)}`);
+    onProgress?.({
+      phase: "compiling",
+      percent: job.percent,
+      uploadedBytes: totalBytes,
+      totalBytes,
+      chunkIndex: 1,
+      totalChunks: 1,
+      rowsProcessed: job.rows_processed,
+      totalRows: job.total_rows,
+      rowsPerSec: job.rows_per_sec,
+      barsCompiled: job.bars_compiled,
+      fileIndex: job.file_index,
+      totalFiles: job.total_files,
+      currentFile: job.current_file,
+    });
+    if (job.status === "done" && job.dataset) {
+      return { status: "ok", dataset: job.dataset };
+    }
+    if (job.status === "error") {
+      throw new Error(job.error || "流式编译失败");
+    }
+    await new Promise((r) => setTimeout(r, 400));
+  }
 }
 
 export interface CompareItem {
@@ -275,6 +375,138 @@ export const api = {
       method: "POST",
       body: fd,
     });
+  },
+  uploadDatasetChunked: async (
+    symbol: string,
+    timeframe: string,
+    file: File,
+    onProgress?: (p: UploadProgress) => void,
+    mergeMode: "merge" | "replace" = "merge"
+  ): Promise<{ status: string; dataset: DatasetInfo }> => {
+    const CHUNK_SIZE = 16 * 1024 * 1024; // 16 MB per chunk (direct to FastAPI, bypasses Next.js proxy)
+    const CONCURRENCY = 4;
+    const totalChunks = Math.max(1, Math.ceil(file.size / CHUNK_SIZE));
+
+    const initRes = await requestDirect<{ upload_id: string }>("/api/data/upload/init", {
+      method: "POST",
+      body: JSON.stringify({
+        filename: file.name,
+        symbol,
+        timeframe,
+        chunk_size: CHUNK_SIZE,
+        total_size: file.size,
+        total_chunks: totalChunks,
+      }),
+    });
+    const uploadId = initRes.upload_id;
+
+    let uploadedBytes = 0;
+    let completedChunks = 0;
+    const t0 = performance.now();
+
+    onProgress?.({
+      phase: "uploading",
+      percent: 0,
+      uploadedBytes: 0,
+      totalBytes: file.size,
+      chunkIndex: 0,
+      totalChunks,
+      currentFile: file.name,
+    });
+
+    let nextIdx = 0;
+    const worker = async () => {
+      while (true) {
+        const idx = nextIdx++;
+        if (idx >= totalChunks) return;
+        const start = idx * CHUNK_SIZE;
+        const end = Math.min(file.size, start + CHUNK_SIZE);
+        const blob = file.slice(start, end);
+
+        let lastErr: unknown = null;
+        for (let attempt = 0; attempt < 3; attempt++) {
+          try {
+            const fd = new FormData();
+            fd.append("upload_id", uploadId);
+            fd.append("chunk_index", String(idx));
+            fd.append("offset", String(start));
+            fd.append("chunk", blob, `${file.name}.part${idx}`);
+            await requestDirect<{ status: string }>("/api/data/upload/chunk", {
+              method: "POST",
+              body: fd,
+            });
+            lastErr = null;
+            break;
+          } catch (err) {
+            lastErr = err;
+            if (attempt < 2) {
+              await new Promise((r) => setTimeout(r, 400 * (attempt + 1)));
+            }
+          }
+        }
+        if (lastErr) {
+          throw lastErr instanceof Error
+            ? lastErr
+            : new Error(`分片 ${idx + 1}/${totalChunks} 上传失败`);
+        }
+
+        uploadedBytes += end - start;
+        completedChunks += 1;
+        const elapsedSec = Math.max(0.05, (performance.now() - t0) / 1000);
+        const speedMbps = uploadedBytes / (1024 * 1024) / elapsedSec;
+        onProgress?.({
+          phase: "uploading",
+          percent: file.size > 0 ? Math.min(99, Math.round((uploadedBytes / file.size) * 100)) : 99,
+          uploadedBytes,
+          totalBytes: file.size,
+          chunkIndex: completedChunks,
+          totalChunks,
+          speedMbps,
+          currentFile: file.name,
+        });
+      }
+    };
+
+    await Promise.all(
+      Array.from({ length: Math.min(CONCURRENCY, totalChunks) }, () => worker())
+    );
+
+    const completeRes = await requestDirect<{ status: string; job_id: string }>(
+      "/api/data/upload/complete",
+      {
+        method: "POST",
+        body: JSON.stringify({
+          upload_id: uploadId,
+          filename: file.name,
+          symbol,
+          timeframe,
+          merge_mode: mergeMode,
+        }),
+      }
+    );
+
+    return pollIngestJob(completeRes.job_id, file.size, onProgress);
+  },
+  importLocalPath: async (
+    path: string,
+    symbol: string,
+    timeframe: string,
+    mergeMode: "merge" | "replace" = "merge",
+    onProgress?: (p: UploadProgress) => void
+  ): Promise<{ status: string; dataset: DatasetInfo }> => {
+    const startRes = await requestDirect<{ status: string; job_id: string; total_files: number }>(
+      "/api/data/import-local",
+      {
+        method: "POST",
+        body: JSON.stringify({
+          path,
+          symbol,
+          timeframe,
+          merge_mode: mergeMode,
+        }),
+      }
+    );
+    return pollIngestJob(startRes.job_id, 0, onProgress);
   },
   syncBinance: (symbol: string, timeframe: string, limit = 1000) =>
     request<{ status: string; dataset: DatasetInfo }>("/api/data/sync-binance", {

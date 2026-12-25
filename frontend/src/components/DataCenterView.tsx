@@ -9,12 +9,13 @@ import {
   ChevronUp,
   CloudDownload,
   FileSpreadsheet,
+  FolderOpen,
   Plus,
   RefreshCw,
   Trash2,
   Upload,
 } from "lucide-react";
-import { api, type DatasetInfo } from "@/lib/api";
+import { api, type DatasetInfo, type UploadProgress } from "@/lib/api";
 
 const MATRIX_TIMEFRAMES = ["1s", "1m", "5m", "15m", "1h", "4h", "1d"] as const;
 const ALL_UPLOAD_TFS = ["1s", "5s", "15s", "30s", "1m", "5m", "15m", "30m", "1h", "4h", "1d"];
@@ -135,15 +136,20 @@ export function DataCenterView({
 }) {
   const [filter, setFilter] = useState<"all" | "futures" | "crypto" | "gaps">("all");
   const [expandedGaps, setExpandedGaps] = useState<Record<string, boolean>>({});
-  const [actionTab, setActionTab] = useState<"upload" | "binance">("upload");
+  const [actionTab, setActionTab] = useState<"upload" | "local" | "binance">("upload");
 
-  // Upload state
+  // Upload state (supports multi-file multi-GB MBO queue)
   const [uploadSymbol, setUploadSymbol] = useState("ES");
-  const [uploadTf, setUploadTf] = useState("1h");
-  const [uploadFile, setUploadFile] = useState<File | null>(null);
+  const [uploadTf, setUploadTf] = useState("1s");
+  const [mergeMode, setMergeMode] = useState<"merge" | "replace">("merge");
+  const [uploadFiles, setUploadFiles] = useState<File[]>([]);
   const [dragging, setDragging] = useState(false);
   const [uploading, setUploading] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState<UploadProgress | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Local path zero-copy direct import state
+  const [localPath, setLocalPath] = useState("");
 
   // Binance sync state
   const [syncSymbol, setSyncSymbol] = useState("BTCUSDT");
@@ -212,10 +218,11 @@ export function DataCenterView({
     setUploadTf(tf);
   };
 
-  const handleFileChosen = (file: File | null) => {
-    setUploadFile(file);
-    if (file) {
-      const hint = inferFromFilename(file.name);
+  const handleFilesChosen = (files: FileList | File[] | null) => {
+    const arr = files ? Array.from(files) : [];
+    setUploadFiles(arr);
+    if (arr.length > 0) {
+      const hint = inferFromFilename(arr[0].name);
       if (hint.symbol) setUploadSymbol(hint.symbol);
       if (hint.tf) setUploadTf(hint.tf);
     }
@@ -223,25 +230,88 @@ export function DataCenterView({
 
   const handleUpload = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!uploadFile) {
-      setError("请先拖入或选择一个 .csv / .parquet 行情文件");
+    if (uploadFiles.length === 0) {
+      setError("请先拖入或选择一个或多个 .csv / .csv.gz / .parquet 行情文件");
       return;
     }
     setUploading(true);
+    setUploadProgress(null);
     setError(null);
     setNotice(null);
     try {
-      const res = await api.uploadDataset(uploadSymbol.trim().toUpperCase(), uploadTf, uploadFile);
-      setNotice(
-        `已成功导入 ${res.dataset.symbol} (${res.dataset.timeframe})，共 ${res.dataset.bars.toLocaleString()} 根 K 线`
-      );
-      setUploadFile(null);
+      let lastRes: { status: string; dataset: DatasetInfo } | null = null;
+      for (let i = 0; i < uploadFiles.length; i++) {
+        const f = uploadFiles[i];
+        const mode: "merge" | "replace" = i === 0 ? mergeMode : "merge";
+        lastRes = await api.uploadDatasetChunked(
+          uploadSymbol.trim().toUpperCase(),
+          uploadTf,
+          f,
+          (p) =>
+            setUploadProgress({
+              ...p,
+              fileIndex: i + 1,
+              totalFiles: uploadFiles.length,
+              currentFile: f.name,
+            }),
+          mode
+        );
+      }
+      if (lastRes) {
+        const levelTag =
+          lastRes.dataset.data_level === "MBO"
+            ? " · MBO 逐笔流式编译完成"
+            : lastRes.dataset.data_level === "L2"
+            ? ` · L2 ${lastRes.dataset.l2_depth || 1}档盘口`
+            : "";
+        setNotice(
+          `已成功导入 ${uploadFiles.length} 个文件至 ${lastRes.dataset.symbol} (${lastRes.dataset.timeframe})${levelTag}，当前累计 ${lastRes.dataset.bars.toLocaleString()} 根 K 线`
+        );
+      }
+      setUploadFiles([]);
       if (fileInputRef.current) fileInputRef.current.value = "";
       await onDataChanged();
     } catch (err) {
       setError(err instanceof Error ? err.message : "上传失败");
     } finally {
       setUploading(false);
+      setUploadProgress(null);
+    }
+  };
+
+  const handleLocalImport = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!localPath.trim()) {
+      setError("请输入本机文件或文件夹的绝对路径（如 D:\\data\\nq-mbo-2025-04-07-week.parquet）");
+      return;
+    }
+    setUploading(true);
+    setUploadProgress(null);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await api.importLocalPath(
+        localPath.trim(),
+        uploadSymbol.trim().toUpperCase(),
+        uploadTf,
+        mergeMode,
+        (p) => setUploadProgress(p)
+      );
+      const levelTag =
+        res.dataset.data_level === "MBO"
+          ? " · MBO 逐笔流式编译完成"
+          : res.dataset.data_level === "L2"
+          ? ` · L2 ${res.dataset.l2_depth || 1}档盘口`
+          : "";
+      setNotice(
+        `本地直读完成：${res.dataset.symbol} (${res.dataset.timeframe})${levelTag}，累计 ${res.dataset.bars.toLocaleString()} 根 K 线`
+      );
+      await onDataChanged();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "本地直读导入失败");
+    } finally {
+      setUploading(false);
+      setUploadProgress(null);
     }
   };
 
@@ -485,6 +555,22 @@ export function DataCenterView({
                             <div className="dc-row mono">
                               <span className="dc-row-tf">
                                 {d.timeframe}
+                                {d.data_level === "MBO" && (
+                                  <span
+                                    className="oos-mode-pill"
+                                    style={{
+                                      marginLeft: 5,
+                                      fontSize: 9.5,
+                                      padding: "1px 5px",
+                                      background: "rgba(245,158,11,0.16)",
+                                      color: "#f59e0b",
+                                      border: "1px solid rgba(245,158,11,0.38)",
+                                    }}
+                                    title={`Level 3 MBO 逐笔订单流编译特征（${d.l2_columns || 14} 维订单流特征列：OFI/Delta/撤单率/盘口价）`}
+                                  >
+                                    MBO·L3
+                                  </span>
+                                )}
                                 {d.data_level === "L2" && (
                                   <span
                                     className="oos-mode-pill oos"
@@ -587,7 +673,18 @@ export function DataCenterView({
                   setNotice(null);
                 }}
               >
-                <Upload size={14} /> 本地导入
+                <Upload size={13} /> 分包上传
+              </button>
+              <button
+                type="button"
+                className={`dc-atab ${actionTab === "local" ? "active" : ""}`}
+                onClick={() => {
+                  setActionTab("local");
+                  setError(null);
+                  setNotice(null);
+                }}
+              >
+                <FolderOpen size={13} /> 本地直读
               </button>
               <button
                 type="button"
@@ -598,7 +695,7 @@ export function DataCenterView({
                   setNotice(null);
                 }}
               >
-                <CloudDownload size={14} /> Binance 同步
+                <CloudDownload size={13} /> Binance
               </button>
             </div>
 
@@ -622,7 +719,7 @@ export function DataCenterView({
               <form onSubmit={handleUpload} className="dc-form">
                 <div
                   className={`dc-dropzone ${dragging ? "dragging" : ""} ${
-                    uploadFile ? "has-file" : ""
+                    uploadFiles.length > 0 ? "has-file" : ""
                   }`}
                   onDragOver={(e) => {
                     e.preventDefault();
@@ -632,35 +729,44 @@ export function DataCenterView({
                   onDrop={(e) => {
                     e.preventDefault();
                     setDragging(false);
-                    const file = e.dataTransfer.files?.[0] || null;
-                    handleFileChosen(file);
+                    handleFilesChosen(e.dataTransfer.files);
                   }}
                   onClick={() => fileInputRef.current?.click()}
                 >
                   <input
                     ref={fileInputRef}
                     type="file"
-                    accept=".csv,.parquet"
+                    multiple
+                    accept=".csv,.csv.gz,.gz,.parquet"
                     style={{ display: "none" }}
-                    onChange={(e) => handleFileChosen(e.target.files?.[0] || null)}
+                    onChange={(e) => handleFilesChosen(e.target.files)}
                   />
-                  <FileSpreadsheet size={24} className={uploadFile ? "text-emerald" : "text-muted"} />
-                  {uploadFile ? (
+                  <FileSpreadsheet
+                    size={24}
+                    className={uploadFiles.length > 0 ? "text-emerald" : "text-muted"}
+                  />
+                  {uploadFiles.length > 0 ? (
                     <>
                       <div className="mono" style={{ fontSize: 12.5, fontWeight: 600 }}>
-                        {uploadFile.name}
+                        {uploadFiles.length === 1
+                          ? uploadFiles[0].name
+                          : `已选 ${uploadFiles.length} 个文件（${uploadFiles[0].name} 等）`}
                       </div>
                       <div className="mono text-muted" style={{ fontSize: 11.5 }}>
-                        {(uploadFile.size / (1024 * 1024)).toFixed(2)} MB · 点击可更换文件
+                        {(
+                          uploadFiles.reduce((a, f) => a + f.size, 0) /
+                          (1024 * 1024)
+                        ).toFixed(1)}{" "}
+                        MB · 16MB×4 并发直传 · 点击更换
                       </div>
                     </>
                   ) : (
                     <>
                       <div style={{ fontSize: 13, fontWeight: 600 }}>
-                        拖入或点击选择 CSV / Parquet 文件
+                        拖入或选择单个/多个 CSV / Parquet 文件
                       </div>
                       <div className="text-muted" style={{ fontSize: 11.5 }}>
-                        支持最大 1GB 秒级文件，自动识别标的与周期
+                        支持 4GB+/天 多日 MBO 16MB×4 并发直传；超大文件建议用「本地直读」零拷贝
                       </div>
                     </>
                   )}
@@ -687,19 +793,266 @@ export function DataCenterView({
                   </div>
                 </div>
 
-                <button type="submit" className="btn-primary" disabled={uploading || !uploadFile}>
+                <div className="field">
+                  <label>入库模式（多日 MBO 推荐追加合并）</label>
+                  <div style={{ display: "flex", gap: 6 }}>
+                    <button
+                      type="button"
+                      className={`hub-pill ${mergeMode === "merge" ? "active" : ""}`}
+                      style={{ flex: 1, justifyContent: "center" }}
+                      onClick={() => setMergeMode("merge")}
+                    >
+                      追加合并（按日拼接）
+                    </button>
+                    <button
+                      type="button"
+                      className={`hub-pill ${mergeMode === "replace" ? "active" : ""}`}
+                      style={{ flex: 1, justifyContent: "center" }}
+                      onClick={() => setMergeMode("replace")}
+                    >
+                      覆盖替换
+                    </button>
+                  </div>
+                </div>
+
+                {uploading && uploadProgress && (
+                  <div
+                    style={{
+                      background: "rgba(16,185,129,0.06)",
+                      border: "1px solid rgba(16,185,129,0.22)",
+                      borderRadius: "var(--radius-sm)",
+                      padding: "10px 12px",
+                      display: "flex",
+                      flexDirection: "column",
+                      gap: 6,
+                    }}
+                  >
+                    <div
+                      className="mono"
+                      style={{
+                        display: "flex",
+                        justifyContent: "space-between",
+                        fontSize: 11.5,
+                        color: "var(--text-primary)",
+                      }}
+                    >
+                      <span>
+                        {uploadProgress.totalFiles && uploadProgress.totalFiles > 1
+                          ? `[${uploadProgress.fileIndex}/${uploadProgress.totalFiles}] `
+                          : ""}
+                        {uploadProgress.phase === "uploading"
+                          ? `分片直传 · ${uploadProgress.chunkIndex}/${uploadProgress.totalChunks} 片`
+                          : "流式编译 MBO/Parquet..."}
+                      </span>
+                      <span className="text-emerald" style={{ fontWeight: 600 }}>
+                        {uploadProgress.percent}%
+                      </span>
+                    </div>
+                    <div
+                      style={{
+                        height: 5,
+                        borderRadius: 99,
+                        background: "rgba(255,255,255,0.08)",
+                        overflow: "hidden",
+                      }}
+                    >
+                      <div
+                        style={{
+                          height: "100%",
+                          width: `${uploadProgress.percent}%`,
+                          background:
+                            uploadProgress.phase === "compiling"
+                              ? "linear-gradient(90deg, #10b981, #f59e0b)"
+                              : "var(--emerald)",
+                          transition: "width 0.18s ease",
+                        }}
+                      />
+                    </div>
+                    <div className="mono text-muted" style={{ fontSize: 11 }}>
+                      {uploadProgress.phase === "uploading" ? (
+                        <>
+                          {(uploadProgress.uploadedBytes / (1024 * 1024)).toFixed(1)} /{" "}
+                          {(uploadProgress.totalBytes / (1024 * 1024)).toFixed(1)} MB
+                          {uploadProgress.speedMbps
+                            ? ` · ${uploadProgress.speedMbps.toFixed(1)} MB/s`
+                            : ""}
+                        </>
+                      ) : (
+                        <>
+                          已处理 {((uploadProgress.rowsProcessed ?? 0) / 1e6).toFixed(2)}M
+                          {uploadProgress.totalRows
+                            ? ` / ${(uploadProgress.totalRows / 1e6).toFixed(2)}M`
+                            : ""}{" "}
+                          行
+                          {uploadProgress.rowsPerSec
+                            ? ` · ${(uploadProgress.rowsPerSec / 1e6).toFixed(2)}M 行/秒`
+                            : ""}
+                          {uploadProgress.barsCompiled
+                            ? ` · ${uploadProgress.barsCompiled.toLocaleString()} K线`
+                            : ""}
+                        </>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                <button
+                  type="submit"
+                  className="btn-primary"
+                  disabled={uploading || uploadFiles.length === 0}
+                >
                   <Upload size={14} />{" "}
                   {uploading
-                    ? "正在解析入库..."
-                    : uploadFile
-                    ? `导入 ${uploadSymbol} (${uploadTf})`
+                    ? uploadProgress?.phase === "compiling"
+                      ? `流式编译中 (${uploadProgress.percent}%)...`
+                      : `并发分片直传 (${uploadProgress?.percent ?? 0}%)...`
+                    : uploadFiles.length > 0
+                    ? `导入 ${uploadFiles.length} 个文件至 ${uploadSymbol} (${uploadTf})`
                     : `请先选择文件以导入 ${uploadSymbol} (${uploadTf})`}
                 </button>
 
                 <div className="dc-form-hint">
-                  所需列：<code>timestamp</code>（或 <code>date/time</code>）、
-                  <code>open</code>、<code>high</code>、<code>low</code>、<code>close</code>、
-                  <code>volume</code>；Parquet 按原格式高速保存。
+                  自动识别：L1 OHLCV、L2 盘口（<code>bid_px_00..09</code>）、L3 MBO 逐笔订单流（
+                  <code>action/side/price/size</code>），恒定 ~200MB 内存流式编译。
+                </div>
+              </form>
+            ) : actionTab === "local" ? (
+              <form onSubmit={handleLocalImport} className="dc-form">
+                <div className="field">
+                  <label>本机文件或文件夹路径（零拷贝直读，推荐 4GB+/天 MBO）</label>
+                  <input
+                    value={localPath}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setLocalPath(val);
+                      const hint = inferFromFilename(val.split(/[\\/]/).pop() || "");
+                      if (hint.symbol) setUploadSymbol(hint.symbol);
+                      if (hint.tf) setUploadTf(hint.tf);
+                    }}
+                    placeholder="D:\data\nq-mbo-2025-04-07-week.parquet 或整个目录"
+                    className="mono"
+                    style={{ fontSize: 12 }}
+                  />
+                </div>
+
+                <div className="form-grid">
+                  <div className="field">
+                    <label>标的代码</label>
+                    <input
+                      value={uploadSymbol}
+                      onChange={(e) => setUploadSymbol(e.target.value.toUpperCase())}
+                      placeholder="NQ / ES / GC"
+                    />
+                  </div>
+                  <div className="field">
+                    <label>编译目标周期</label>
+                    <select value={uploadTf} onChange={(e) => setUploadTf(e.target.value)}>
+                      {ALL_UPLOAD_TFS.map((tf) => (
+                        <option key={tf} value={tf}>
+                          {tf}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                <div className="field">
+                  <label>入库模式</label>
+                  <div style={{ display: "flex", gap: 6 }}>
+                    <button
+                      type="button"
+                      className={`hub-pill ${mergeMode === "merge" ? "active" : ""}`}
+                      style={{ flex: 1, justifyContent: "center" }}
+                      onClick={() => setMergeMode("merge")}
+                    >
+                      追加合并（按日拼接）
+                    </button>
+                    <button
+                      type="button"
+                      className={`hub-pill ${mergeMode === "replace" ? "active" : ""}`}
+                      style={{ flex: 1, justifyContent: "center" }}
+                      onClick={() => setMergeMode("replace")}
+                    >
+                      覆盖替换
+                    </button>
+                  </div>
+                </div>
+
+                {uploading && uploadProgress && (
+                  <div
+                    style={{
+                      background: "rgba(245,158,11,0.07)",
+                      border: "1px solid rgba(245,158,11,0.28)",
+                      borderRadius: "var(--radius-sm)",
+                      padding: "10px 12px",
+                      display: "flex",
+                      flexDirection: "column",
+                      gap: 6,
+                    }}
+                  >
+                    <div
+                      className="mono"
+                      style={{
+                        display: "flex",
+                        justifyContent: "space-between",
+                        fontSize: 11.5,
+                        color: "var(--text-primary)",
+                      }}
+                    >
+                      <span>
+                        {uploadProgress.totalFiles && uploadProgress.totalFiles > 1
+                          ? `[${uploadProgress.fileIndex}/${uploadProgress.totalFiles}] `
+                          : ""}
+                        直读编译 {uploadProgress.currentFile || ""}
+                      </span>
+                      <span style={{ color: "#f59e0b", fontWeight: 600 }}>
+                        {uploadProgress.percent}%
+                      </span>
+                    </div>
+                    <div
+                      style={{
+                        height: 5,
+                        borderRadius: 99,
+                        background: "rgba(255,255,255,0.08)",
+                        overflow: "hidden",
+                      }}
+                    >
+                      <div
+                        style={{
+                          height: "100%",
+                          width: `${uploadProgress.percent}%`,
+                          background: "linear-gradient(90deg, #10b981, #f59e0b)",
+                          transition: "width 0.18s ease",
+                        }}
+                      />
+                    </div>
+                    <div className="mono text-muted" style={{ fontSize: 11 }}>
+                      已处理 {((uploadProgress.rowsProcessed ?? 0) / 1e6).toFixed(2)}M
+                      {uploadProgress.totalRows
+                        ? ` / ${(uploadProgress.totalRows / 1e6).toFixed(2)}M`
+                        : ""}{" "}
+                      行
+                      {uploadProgress.rowsPerSec
+                        ? ` · ${(uploadProgress.rowsPerSec / 1e6).toFixed(2)}M 行/秒`
+                        : ""}
+                    </div>
+                  </div>
+                )}
+
+                <button
+                  type="submit"
+                  className="btn-primary"
+                  disabled={uploading || !localPath.trim()}
+                >
+                  <FolderOpen size={14} />{" "}
+                  {uploading
+                    ? `流式直读编译中 (${uploadProgress?.percent ?? 0}%)...`
+                    : `零拷贝直读导入 ${uploadSymbol} (${uploadTf})`}
+                </button>
+
+                <div className="dc-form-hint">
+                  跳过浏览器上传，后端直接从磁盘流式读取 4GB~100GB 原始 MBO 文件或整个多日目录，
+                  <strong>0 网络传输、0 额外磁盘占用</strong>，编译后按日自动合并为紧凑 Parquet。
                 </div>
               </form>
             ) : (

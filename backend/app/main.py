@@ -252,6 +252,254 @@ async def upload_dataset(
         raise HTTPException(status_code=400, detail=str(exc))
 
 
+import threading
+import time
+import uuid
+
+_UPLOAD_LOCKS: dict[str, threading.Lock] = {}
+_UPLOAD_LOCKS_GUARD = threading.Lock()
+_INGEST_JOBS: dict[str, dict[str, Any]] = {}
+
+
+def _get_upload_lock(upload_id: str) -> threading.Lock:
+    with _UPLOAD_LOCKS_GUARD:
+        lock = _UPLOAD_LOCKS.get(upload_id)
+        if lock is None:
+            lock = threading.Lock()
+            _UPLOAD_LOCKS[upload_id] = lock
+        return lock
+
+
+@app.post("/api/data/upload/init")
+def init_chunked_upload(payload: dict[str, Any]) -> dict[str, Any]:
+    from pathlib import Path
+    import json
+
+    upload_id = uuid.uuid4().hex
+    filename = str(payload.get("filename", "data.parquet")).strip()
+    chunk_size = int(payload.get("chunk_size", 16 * 1024 * 1024))
+    total_size = int(payload.get("total_size", 0))
+    name_low = filename.lower()
+    ext = ".csv.gz" if name_low.endswith(".csv.gz") else (Path(filename).suffix.lower() or ".parquet")
+
+    upload_dir = data_loader.DATA_DIR / ".uploads" / upload_id
+    upload_dir.mkdir(parents=True, exist_ok=True)
+    target_file = upload_dir / f"assembled{ext}"
+    # Create single target file upfront (1x disk space, 0s assembly copy!)
+    with target_file.open("wb"):
+        pass
+    (upload_dir / "meta.json").write_text(
+        json.dumps({"filename": filename, "ext": ext, "chunk_size": chunk_size, "total_size": total_size}),
+        encoding="utf-8",
+    )
+    return {"status": "ok", "upload_id": upload_id}
+
+
+@app.post("/api/data/upload/chunk")
+async def upload_chunk(
+    upload_id: str = Form(...),
+    chunk_index: int = Form(...),
+    offset: int | None = Form(None),
+    chunk: UploadFile = File(...),
+) -> dict[str, Any]:
+    import json
+
+    if "/" in upload_id or "\\" in upload_id or ".." in upload_id:
+        raise HTTPException(status_code=400, detail="非法 upload_id")
+    upload_dir = data_loader.DATA_DIR / ".uploads" / upload_id
+    meta_path = upload_dir / "meta.json"
+    if not meta_path.exists():
+        raise HTTPException(status_code=404, detail="上传会话不存在或已过期")
+
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    target_file = upload_dir / f"assembled{meta['ext']}"
+    write_offset = int(offset) if offset is not None else int(chunk_index) * int(meta["chunk_size"])
+
+    data = await chunk.read()
+    lock = _get_upload_lock(upload_id)
+    with lock:
+        with target_file.open("r+b") as f:
+            f.seek(write_offset)
+            f.write(data)
+    return {"status": "ok", "chunk_index": chunk_index, "bytes_written": len(data)}
+
+
+@app.post("/api/data/upload/complete")
+def complete_chunked_upload(payload: dict[str, Any]) -> dict[str, Any]:
+    import json
+    import shutil
+
+    upload_id = str(payload.get("upload_id", "")).strip()
+    symbol = str(payload.get("symbol", "")).strip().upper()
+    timeframe = str(payload.get("timeframe", "1s")).strip()
+    filename = str(payload.get("filename", "data.parquet")).strip()
+    merge_mode = str(payload.get("merge_mode", "merge")).strip().lower()
+    if merge_mode not in {"merge", "replace"}:
+        merge_mode = "merge"
+
+    if not upload_id or "/" in upload_id or "\\" in upload_id or ".." in upload_id:
+        raise HTTPException(status_code=400, detail="非法 upload_id")
+    upload_dir = data_loader.DATA_DIR / ".uploads" / upload_id
+    meta_path = upload_dir / "meta.json"
+    if not meta_path.exists():
+        raise HTTPException(status_code=404, detail="上传会话不存在")
+
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    assembled = upload_dir / f"assembled{meta['ext']}"
+    if not assembled.exists():
+        raise HTTPException(status_code=400, detail="未找到已上传的文件数据")
+
+    job_id = uuid.uuid4().hex
+    t_start = time.perf_counter()
+    job: dict[str, Any] = {
+        "job_id": job_id,
+        "status": "running",
+        "phase": "compiling",
+        "file_index": 1,
+        "total_files": 1,
+        "current_file": filename,
+        "rows_processed": 0,
+        "total_rows": 0,
+        "percent": 0,
+        "bars_compiled": 0,
+        "rows_per_sec": 0,
+        "elapsed_sec": 0.0,
+        "dataset": None,
+        "error": None,
+    }
+    _INGEST_JOBS[job_id] = job
+
+    def _worker() -> None:
+        def _cb(rows_done: int, total_rows: int, bars_so_far: int) -> None:
+            elapsed = max(0.05, time.perf_counter() - t_start)
+            job["rows_processed"] = rows_done
+            job["total_rows"] = total_rows
+            job["bars_compiled"] = bars_so_far
+            job["elapsed_sec"] = round(elapsed, 1)
+            job["rows_per_sec"] = int(rows_done / elapsed)
+            job["percent"] = min(99, int((rows_done / total_rows) * 100)) if total_rows > 0 else 50
+
+        try:
+            info = data_loader.ingest_file_from_disk(
+                assembled,
+                symbol,
+                timeframe,
+                filename,
+                merge_mode=merge_mode,
+                progress_cb=_cb,
+            )
+            job["status"] = "done"
+            job["phase"] = "done"
+            job["percent"] = 100
+            job["bars_compiled"] = info["bars"]
+            job["elapsed_sec"] = round(time.perf_counter() - t_start, 1)
+            job["dataset"] = info
+        except Exception as exc:
+            job["status"] = "error"
+            job["phase"] = "error"
+            job["error"] = str(exc)
+        finally:
+            shutil.rmtree(upload_dir, ignore_errors=True)
+            with _UPLOAD_LOCKS_GUARD:
+                _UPLOAD_LOCKS.pop(upload_id, None)
+
+    threading.Thread(target=_worker, daemon=True).start()
+    return {"status": "compiling", "job_id": job_id}
+
+
+@app.post("/api/data/import-local")
+def import_local_path(payload: dict[str, Any]) -> dict[str, Any]:
+    """Zero-copy direct streaming import from a local file or folder of multi-GB daily MBO/L2/L1 files."""
+    from pathlib import Path
+
+    raw_path_str = str(payload.get("path", "")).strip().strip('"').strip("'")
+    symbol = str(payload.get("symbol", "")).strip().upper()
+    timeframe = str(payload.get("timeframe", "1s")).strip()
+    merge_mode = str(payload.get("merge_mode", "merge")).strip().lower()
+    if merge_mode not in {"merge", "replace"}:
+        merge_mode = "merge"
+    if not raw_path_str or not symbol:
+        raise HTTPException(status_code=400, detail="请提供本地文件/文件夹路径和标的代码")
+
+    try:
+        files = data_loader.collect_local_market_files(Path(raw_path_str))
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    job_id = uuid.uuid4().hex
+    t_start = time.perf_counter()
+    job: dict[str, Any] = {
+        "job_id": job_id,
+        "status": "running",
+        "phase": "compiling",
+        "file_index": 1,
+        "total_files": len(files),
+        "current_file": files[0].name,
+        "rows_processed": 0,
+        "total_rows": 0,
+        "percent": 0,
+        "bars_compiled": 0,
+        "rows_per_sec": 0,
+        "elapsed_sec": 0.0,
+        "dataset": None,
+        "error": None,
+    }
+    _INGEST_JOBS[job_id] = job
+
+    def _worker() -> None:
+        total_rows_cumulative = 0
+        last_info: dict[str, Any] | None = None
+        try:
+            for idx, fp in enumerate(files):
+                job["file_index"] = idx + 1
+                job["current_file"] = fp.name
+                file_mode = merge_mode if idx == 0 else "merge"
+                file_base_rows = total_rows_cumulative
+
+                def _cb(rows_done: int, total_rows: int, bars_so_far: int) -> None:
+                    elapsed = max(0.05, time.perf_counter() - t_start)
+                    cum_rows = file_base_rows + rows_done
+                    job["rows_processed"] = cum_rows
+                    job["total_rows"] = total_rows
+                    job["bars_compiled"] = bars_so_far
+                    job["elapsed_sec"] = round(elapsed, 1)
+                    job["rows_per_sec"] = int(cum_rows / elapsed)
+                    file_frac = (rows_done / total_rows) if total_rows > 0 else 0.5
+                    job["percent"] = min(99, int(((idx + file_frac) / len(files)) * 100))
+
+                last_info = data_loader.ingest_file_from_disk(
+                    fp,
+                    symbol,
+                    timeframe,
+                    fp.name,
+                    merge_mode=file_mode,
+                    progress_cb=_cb,
+                )
+                total_rows_cumulative = job["rows_processed"]
+
+            job["status"] = "done"
+            job["phase"] = "done"
+            job["percent"] = 100
+            job["bars_compiled"] = last_info["bars"] if last_info else 0
+            job["elapsed_sec"] = round(time.perf_counter() - t_start, 1)
+            job["dataset"] = last_info
+        except Exception as exc:
+            job["status"] = "error"
+            job["phase"] = "error"
+            job["error"] = str(exc)
+
+    threading.Thread(target=_worker, daemon=True).start()
+    return {"status": "compiling", "job_id": job_id, "total_files": len(files)}
+
+
+@app.get("/api/data/jobs/{job_id}")
+def get_ingest_job(job_id: str) -> dict[str, Any]:
+    job = _INGEST_JOBS.get(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="编译任务不存在或已过期")
+    return job
+
+
 @app.post("/api/data/sync-binance")
 async def sync_binance(req: BinanceSyncRequest) -> dict[str, Any]:
     try:

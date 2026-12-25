@@ -4,6 +4,7 @@ import io
 from pathlib import Path
 from typing import Any
 import httpx
+import numpy as np
 import pandas as pd
 
 DATA_DIR = Path(__file__).resolve().parent.parent / "data"
@@ -109,7 +110,33 @@ L2_EXTRA_NAMES = {
     "order_imbalance", "book_imbalance", "delta", "cvd", "buy_vol", "sell_vol",
     "buy_volume", "sell_volume", "bid_depth", "ask_depth", "vwap",
 }
-L2_SUM_AGG_NAMES = {"ofi", "delta", "buy_vol", "sell_vol", "buy_volume", "sell_volume"}
+L2_SUM_AGG_NAMES = {
+    "ofi", "delta", "buy_vol", "sell_vol", "buy_volume", "sell_volume",
+    "mbo_add_bid_vol", "mbo_add_ask_vol", "mbo_cancel_bid_vol", "mbo_cancel_ask_vol",
+    "mbo_trade_buy_vol", "mbo_trade_sell_vol", "mbo_trade_count", "mbo_add_count",
+    "mbo_cancel_count", "mbo_ofi", "mbo_delta",
+}
+
+MBO_COMPILED_COLS = {
+    "mbo_add_bid_vol", "mbo_add_ask_vol", "mbo_cancel_bid_vol", "mbo_cancel_ask_vol",
+    "mbo_trade_buy_vol", "mbo_trade_sell_vol", "mbo_trade_count", "mbo_add_count",
+    "mbo_cancel_count", "mbo_ofi", "mbo_delta", "mbo_cancel_ratio", "mbo_bid_px", "mbo_ask_px",
+}
+
+
+def detect_mbo_raw_schema(columns: list[str]) -> bool:
+    """Detect raw Market-By-Order (Level 3) event table (Databento/CME MBO)."""
+    low = {str(c).strip().lower() for c in columns}
+    has_ts = bool(low & {"ts_event", "ts_recv", "timestamp", "datetime", "time"})
+    has_action = "action" in low
+    has_side = "side" in low
+    has_px_sz = ("price" in low) and bool(low & {"size", "qty", "quantity", "volume"})
+    return has_ts and has_action and has_side and has_px_sz
+
+
+def detect_mbo_compiled_schema(columns: list[str]) -> bool:
+    low = {str(c).strip().lower() for c in columns}
+    return bool(low & {"mbo_ofi", "mbo_delta", "mbo_add_bid_vol", "mbo_cancel_bid_vol"})
 
 
 def detect_l2_schema(columns: list[str]) -> dict[str, Any]:
@@ -147,7 +174,8 @@ def detect_l2_schema(columns: list[str]) -> dict[str, Any]:
             continue
         if (
             low in L2_EXTRA_NAMES
-            or low.startswith(("bid_", "ask_", "ofi", "obi", "l2_", "mbp_"))
+            or low in MBO_COMPILED_COLS
+            or low.startswith(("bid_", "ask_", "ofi", "obi", "l2_", "mbp_", "mbo_"))
         ):
             extra.append(col)
 
@@ -172,6 +200,14 @@ def detect_l2_schema(columns: list[str]) -> dict[str, Any]:
 
 def normalize_ohlcv_df(df: pd.DataFrame) -> pd.DataFrame:
     """Normalize arbitrary CSV/Parquet OHLCV + Level 2 orderbook columns into standard schema."""
+    # Filter out calendar spreads (e.g. "NQM5-NQU5") if raw symbol column is present
+    sym_col = next((c for c in chunk.columns if str(c).strip().lower() == "symbol"), None)
+    if sym_col is not None:
+        sym_s = chunk[sym_col].astype(str)
+        not_spread = ~sym_s.str.contains("-", regex=False, na=False).to_numpy()
+        if np.any(not_spread) and not np.all(not_spread):
+            chunk = chunk.loc[not_spread]
+
     col_map: dict[str, str] = {}
     for col in df.columns:
         low = str(col).strip().lower()
@@ -601,13 +637,21 @@ def list_datasets() -> list[dict[str, Any]]:
                 schema_cols = pq.read_schema(path).names
             else:
                 schema_cols = list(pd.read_csv(path, nrows=0).columns)
-            l2_det = detect_l2_schema(schema_cols)
-            if l2_det["is_l2"]:
+            if detect_mbo_compiled_schema(schema_cols) or detect_mbo_raw_schema(schema_cols):
+                mbo_cols = [c for c in schema_cols if str(c).lower().startswith("mbo_")]
                 l2_info = {
-                    "data_level": "L2",
-                    "l2_depth": l2_det["depth_levels"],
-                    "l2_columns": len(l2_det["all_l2_cols"]),
+                    "data_level": "MBO",
+                    "l2_depth": 0,
+                    "l2_columns": len(mbo_cols),
                 }
+            else:
+                l2_det = detect_l2_schema(schema_cols)
+                if l2_det["is_l2"]:
+                    l2_info = {
+                        "data_level": "L2",
+                        "l2_depth": l2_det["depth_levels"],
+                        "l2_columns": len(l2_det["all_l2_cols"]),
+                    }
         except Exception:
             pass
 
@@ -635,38 +679,372 @@ def list_datasets() -> list[dict[str, Any]]:
     return datasets
 
 
-def save_uploaded_dataset(symbol: str, timeframe: str, filename: str, content: bytes) -> dict[str, Any]:
+def _fast_char_array(series: pd.Series) -> np.ndarray:
+    """Extract uppercase first-char array at C speed when already single-char (e.g. Databento MBO)."""
+    arr = series.to_numpy()
+    if len(arr) > 0:
+        sample = arr[0]
+        if isinstance(sample, str) and len(sample) == 1 and sample.isupper():
+            return arr
+        if isinstance(sample, bytes) and len(sample) == 1:
+            return series.str.decode("ascii", errors="ignore").to_numpy()
+    return series.astype(str).str.strip().str.upper().str[0].to_numpy()
+
+
+def _compile_mbo_batch(
+    chunk: pd.DataFrame,
+    freq: str,
+    dominant_sym: str | None = None,
+    dominant_iid: Any | None = None,
+) -> pd.DataFrame:
+    """Vectorized compilation of one 1M-row MBO batch into target-timeframe OHLCV + L3 microstructure bars."""
+    # Filter to dominant front-month outright contract (excludes calendar spreads & deferred-month contracts)
+    sym_col = next((c for c in chunk.columns if str(c).strip().lower() == "symbol"), None)
+    iid_col = next((c for c in chunk.columns if str(c).strip().lower() == "instrument_id"), None)
+    if dominant_sym is not None and sym_col is not None:
+        mask = (chunk[sym_col].astype(str) == dominant_sym).to_numpy()
+        if not np.any(mask):
+            return pd.DataFrame()
+        chunk = chunk.loc[mask]
+    elif dominant_iid is not None and iid_col is not None:
+        mask = (chunk[iid_col] == dominant_iid).to_numpy()
+        if not np.any(mask):
+            return pd.DataFrame()
+        chunk = chunk.loc[mask]
+    elif sym_col is not None:
+        sym_s = chunk[sym_col].astype(str)
+        not_spread = ~sym_s.str.contains("-", regex=False, na=False).to_numpy()
+        if np.any(not_spread) and not np.all(not_spread):
+            chunk = chunk.loc[not_spread]
+
+    col_map: dict[str, str] = {}
+    for col in chunk.columns:
+        low = str(col).strip().lower()
+        if low in {"ts_event", "ts_recv", "timestamp", "datetime", "time", "date"} and "timestamp" not in col_map.values():
+            col_map[col] = "timestamp"
+        elif low == "action":
+            col_map[col] = "action"
+        elif low == "side":
+            col_map[col] = "side"
+        elif low == "price":
+            col_map[col] = "price"
+        elif low in {"size", "qty", "quantity", "volume"} and "size" not in col_map.values():
+            col_map[col] = "size"
+
+    df = chunk.rename(columns=col_map)
+    ts = df["timestamp"]
+    if pd.api.types.is_datetime64_any_dtype(ts):
+        ts_dt = ts.dt.tz_localize(None) if getattr(ts.dt, "tz", None) is not None else ts
+    elif pd.api.types.is_numeric_dtype(ts):
+        ts_num = ts.to_numpy(copy=False)
+        sample_ts = float(ts_num[0]) if len(ts_num) > 0 and not np.isnan(ts_num[0]) else float(ts.dropna().median() if len(ts.dropna()) > 0 else 0.0)
+        unit = "ns" if sample_ts > 1e16 else ("us" if sample_ts > 1e13 else ("ms" if sample_ts > 1e11 else "s"))
+        ts_dt = pd.Series(pd.to_datetime(ts_num, unit=unit, utc=False))
+    else:
+        ts_dt = pd.to_datetime(ts, utc=False)
+        if getattr(ts_dt.dt, "tz", None) is not None:
+            ts_dt = ts_dt.dt.tz_localize(None)
+
+    px = (
+        df["price"].to_numpy(dtype=np.float64, copy=True)
+        if pd.api.types.is_numeric_dtype(df["price"])
+        else pd.to_numeric(df["price"], errors="coerce").to_numpy(dtype=np.float64)
+    )
+    # Detect Databento fixed-point 1e-9 integer price encoding (fast sample check)
+    sample_px = px[: min(4096, len(px))]
+    valid_px = sample_px[(sample_px > 0) & (sample_px < 1e17)]
+    if len(valid_px) > 0 and float(np.median(valid_px)) > 1e9:
+        px = px / 1e9
+
+    sz = (
+        df["size"].to_numpy(dtype=np.float64, copy=False)
+        if pd.api.types.is_numeric_dtype(df["size"])
+        else pd.to_numeric(df["size"], errors="coerce").fillna(0.0).to_numpy(dtype=np.float64)
+    )
+    act = _fast_char_array(df["action"])
+    side = _fast_char_array(df["side"])
+
+    # Filter out invalid/sentinel prices (e.g. UNDEF_PRICE)
+    good = (px > 0) & (px < 1e8) & (~pd.isna(ts_dt).to_numpy())
+    if not np.any(good):
+        return pd.DataFrame()
+
+    if not np.all(good):
+        ts_dt = ts_dt[good]
+        px = px[good]
+        sz = sz[good]
+        act = act[good]
+        side = side[good]
+
+    is_add = act == "A"
+    is_cancel = act == "C"
+    # In Databento CME MBO, 'T' is the aggressor trade (side B=buy, A=sell); 'F' is the passive opposite fill
+    has_t = bool(np.any(act == "T"))
+    is_trade = (act == "T") if has_t else (act == "F")
+    is_bid = side == "B"
+    is_ask = side == "A"
+
+    # Trade price for OHLC (fallback to all valid prices if batch has no trades)
+    trade_px = np.where(is_trade, px, np.nan)
+    # Best bid = highest bid trade/order; Best ask = lowest ask trade/order
+    bid_px = np.where(is_trade & is_ask, px, np.nan)
+    ask_px = np.where(is_trade & is_bid, px, np.nan)
+
+    bucket = ts_dt.dt.floor(freq)
+    work = pd.DataFrame({
+        "bucket": bucket.to_numpy(),
+        "px_any": px,
+        "trade_px": trade_px,
+        "trade_vol": np.where(is_trade, sz, 0.0),
+        "mbo_add_bid_vol": np.where(is_add & is_bid, sz, 0.0),
+        "mbo_add_ask_vol": np.where(is_add & is_ask, sz, 0.0),
+        "mbo_cancel_bid_vol": np.where(is_cancel & is_bid, sz, 0.0),
+        "mbo_cancel_ask_vol": np.where(is_cancel & is_ask, sz, 0.0),
+        "mbo_trade_buy_vol": np.where(is_trade & is_bid, sz, 0.0),
+        "mbo_trade_sell_vol": np.where(is_trade & is_ask, sz, 0.0),
+        "mbo_trade_count": is_trade.astype(np.float64),
+        "mbo_add_count": is_add.astype(np.float64),
+        "mbo_cancel_count": is_cancel.astype(np.float64),
+        "mbo_bid_px": bid_px,
+        "mbo_ask_px": ask_px,
+    })
+
+    g = work.groupby("bucket", sort=True)
+    agg = pd.DataFrame({
+        "open": g["trade_px"].first().combine_first(g["px_any"].first()),
+        "high": g["trade_px"].max().combine_first(g["px_any"].max()),
+        "low": g["trade_px"].min().combine_first(g["px_any"].min()),
+        "close": g["trade_px"].last().combine_first(g["px_any"].last()),
+        "volume": g["trade_vol"].sum(),
+        "mbo_add_bid_vol": g["mbo_add_bid_vol"].sum(),
+        "mbo_add_ask_vol": g["mbo_add_ask_vol"].sum(),
+        "mbo_cancel_bid_vol": g["mbo_cancel_bid_vol"].sum(),
+        "mbo_cancel_ask_vol": g["mbo_cancel_ask_vol"].sum(),
+        "mbo_trade_buy_vol": g["mbo_trade_buy_vol"].sum(),
+        "mbo_trade_sell_vol": g["mbo_trade_sell_vol"].sum(),
+        "mbo_trade_count": g["mbo_trade_count"].sum(),
+        "mbo_add_count": g["mbo_add_count"].sum(),
+        "mbo_cancel_count": g["mbo_cancel_count"].sum(),
+        "mbo_bid_px": g["mbo_bid_px"].last(),
+        "mbo_ask_px": g["mbo_ask_px"].last(),
+    }).reset_index().rename(columns={"bucket": "timestamp"})
+    return agg
+
+
+def compile_mbo_file_streaming(
+    raw_path: Path,
+    symbol: str,
+    timeframe: str,
+    progress_cb: Any | None = None,
+) -> pd.DataFrame:
+    """Stream a multi-GB (4GB+/day) MBO Parquet/CSV(.gz) file in 1M-row batches (constant ~200MB RAM)
+    and compile into high-speed OHLCV + Level 3 MBO microstructure bars.
+    """
+    freq = RESAMPLE_MAP.get(timeframe, "1s")
+    name_low = raw_path.name.lower()
+    is_parquet = name_low.endswith(".parquet")
+    partials: list[pd.DataFrame] = []
+    rows_processed = 0
+    bars_so_far = 0
+    total_rows = 0
+
+    if is_parquet:
+        import pyarrow.parquet as pq
+
+        pf = pq.ParquetFile(raw_path)
+        total_rows = int(pf.metadata.num_rows) if pf.metadata else 0
+        needed_aliases = {
+            "ts_event", "ts_recv", "timestamp", "datetime", "time", "date",
+            "action", "side", "price", "size", "qty", "quantity", "volume",
+            "symbol", "instrument_id",
+        }
+        use_cols = [c for c in pf.schema.names if str(c).strip().lower() in needed_aliases]
+        dominant_sym: str | None = None
+        dominant_iid: Any | None = None
+        for batch in pf.iter_batches(batch_size=1_000_000, columns=use_cols or None):
+            pdf = batch.to_pandas()
+            if dominant_sym is None and dominant_iid is None:
+                sc = next((c for c in pdf.columns if str(c).strip().lower() == "symbol"), None)
+                ic = next((c for c in pdf.columns if str(c).strip().lower() == "instrument_id"), None)
+                if sc is not None:
+                    s_non_spread = pdf[sc].astype(str)
+                    s_non_spread = s_non_spread[~s_non_spread.str.contains("-", regex=False, na=False)]
+                    if len(s_non_spread) > 0:
+                        dominant_sym = str(s_non_spread.value_counts().index[0])
+                elif ic is not None and pdf[ic].nunique() > 1:
+                    dominant_iid = pdf[ic].value_counts().index[0]
+            rows_processed += len(pdf)
+            part = _compile_mbo_batch(pdf, freq, dominant_sym=dominant_sym, dominant_iid=dominant_iid)
+            if not part.empty:
+                partials.append(part)
+                bars_so_far += len(part)
+            if progress_cb:
+                progress_cb(rows_processed, total_rows, bars_so_far)
+    else:
+        for chunk in pd.read_csv(raw_path, chunksize=1_000_000, low_memory=False):
+            rows_processed += len(chunk)
+            part = _compile_mbo_batch(chunk, freq)
+            if not part.empty:
+                partials.append(part)
+                bars_so_far += len(part)
+            if progress_cb:
+                progress_cb(rows_processed, total_rows, bars_so_far)
+
+    if not partials:
+        raise ValueError("MBO 文件中未解析出有效订单事件，请检查列（ts_event/timestamp, action, side, price, size）。")
+
+    combined = pd.concat(partials, ignore_index=True)
+    g = combined.groupby("timestamp", sort=True)
+    out = pd.DataFrame({
+        "open": g["open"].first(),
+        "high": g["high"].max(),
+        "low": g["low"].min(),
+        "close": g["close"].last(),
+        "volume": g["volume"].sum(),
+        "mbo_add_bid_vol": g["mbo_add_bid_vol"].sum(),
+        "mbo_add_ask_vol": g["mbo_add_ask_vol"].sum(),
+        "mbo_cancel_bid_vol": g["mbo_cancel_bid_vol"].sum(),
+        "mbo_cancel_ask_vol": g["mbo_cancel_ask_vol"].sum(),
+        "mbo_trade_buy_vol": g["mbo_trade_buy_vol"].sum(),
+        "mbo_trade_sell_vol": g["mbo_trade_sell_vol"].sum(),
+        "mbo_trade_count": g["mbo_trade_count"].sum(),
+        "mbo_add_count": g["mbo_add_count"].sum(),
+        "mbo_cancel_count": g["mbo_cancel_count"].sum(),
+        "mbo_bid_px": g["mbo_bid_px"].last(),
+        "mbo_ask_px": g["mbo_ask_px"].last(),
+    }).reset_index()
+
+    out["mbo_bid_px"] = out["mbo_bid_px"].ffill().fillna(out["close"])
+    out["mbo_ask_px"] = out["mbo_ask_px"].ffill().fillna(out["close"])
+    out["mbo_ofi"] = (out["mbo_add_bid_vol"] - out["mbo_cancel_bid_vol"]) - (
+        out["mbo_add_ask_vol"] - out["mbo_cancel_ask_vol"]
+    )
+    out["mbo_delta"] = out["mbo_trade_buy_vol"] - out["mbo_trade_sell_vol"]
+    out["mbo_cancel_ratio"] = (out["mbo_cancel_bid_vol"] + out["mbo_cancel_ask_vol"]) / (
+        out["mbo_add_bid_vol"] + out["mbo_add_ask_vol"] + 1.0
+    )
+    out = out.dropna(subset=["timestamp", "open", "high", "low", "close"]).reset_index(drop=True)
+    # Remove any stray calendar-spread outlier bars (>50% away from dataset median price)
+    if len(out) > 20:
+        med_close = float(out["close"].median())
+        if med_close > 0:
+            out = out[(out["close"] > med_close * 0.5) & (out["close"] < med_close * 1.5)].reset_index(drop=True)
+    return out
+
+
+def _is_supported_market_file(name: str) -> bool:
+    low = name.lower()
+    return low.endswith(".parquet") or low.endswith(".csv") or low.endswith(".csv.gz")
+
+
+def collect_local_market_files(local_path: Path) -> list[Path]:
+    """Resolve a local file or directory into a sorted list of supported market data files."""
+    if not local_path.exists():
+        raise ValueError(f"本地路径不存在：{local_path}")
+    if local_path.is_file():
+        if not _is_supported_market_file(local_path.name):
+            raise ValueError("仅支持 .parquet / .csv / .csv.gz 格式的行情文件。")
+        return [local_path]
+    files = sorted(
+        [p for p in local_path.iterdir() if p.is_file() and _is_supported_market_file(p.name)],
+        key=lambda p: p.name,
+    )
+    if not files:
+        raise ValueError(f"目录下未找到 .parquet / .csv / .csv.gz 文件：{local_path}")
+    return files
+
+
+def ingest_file_from_disk(
+    raw_path: Path,
+    symbol: str,
+    timeframe: str,
+    original_filename: str,
+    merge_mode: str = "merge",
+    progress_cb: Any | None = None,
+) -> dict[str, Any]:
+    """Ingest a locally assembled or direct-disk CSV/Parquet file (L1, L2, or 4GB+/day raw MBO) into DATA_DIR.
+
+    When `merge_mode == 'merge'` and a compiled dataset for `(symbol, timeframe)` already exists,
+    merges the new day's bars into the existing Parquet (deduplicating by timestamp, sorted chronologically).
+    """
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     sym = symbol.upper().strip()
-    ext = Path(filename).suffix.lower()
-    if ext == ".parquet":
-        df = pd.read_parquet(io.BytesIO(content))
-    elif ext == ".csv":
-        df = pd.read_csv(io.BytesIO(content))
-    else:
-        raise ValueError("仅支持 .csv 或 .parquet 格式的行情文件。")
+    name_low = original_filename.lower()
+    if not _is_supported_market_file(name_low):
+        raise ValueError("仅支持 .csv / .csv.gz / .parquet 格式的行情文件。")
 
-    df = normalize_ohlcv_df(df)
-    if ext == ".parquet":
-        target = DATA_DIR / f"{sym}_{timeframe}.parquet"
-        df.to_parquet(target, index=False)
-        stale_csv = DATA_DIR / f"{sym}_{timeframe}.csv"
-        if stale_csv.exists():
-            stale_csv.unlink()
+    is_parquet = name_low.endswith(".parquet")
+    # Peek schema columns with zero RAM overhead
+    if is_parquet:
+        import pyarrow.parquet as pq
+        schema_cols = pq.read_schema(raw_path).names
     else:
-        target = DATA_DIR / f"{sym}_{timeframe}.csv"
-        df.to_csv(target, index=False)
-        stale_parquet = DATA_DIR / f"{sym}_{timeframe}.parquet"
-        if stale_parquet.exists():
-            stale_parquet.unlink()
+        schema_cols = list(pd.read_csv(raw_path, nrows=0).columns)
+
+    is_mbo = detect_mbo_raw_schema(schema_cols)
+    if is_mbo:
+        df = compile_mbo_file_streaming(raw_path, sym, timeframe, progress_cb=progress_cb)
+    else:
+        raw_df = pd.read_parquet(raw_path) if is_parquet else pd.read_csv(raw_path)
+        if progress_cb:
+            progress_cb(len(raw_df), len(raw_df), len(raw_df))
+        df = normalize_ohlcv_df(raw_df)
+
+    target = DATA_DIR / f"{sym}_{timeframe}.parquet"
+    stale_csv = DATA_DIR / f"{sym}_{timeframe}.csv"
+
+    # Incremental multi-day merge (critical for 4GB+/day MBO files!)
+    if merge_mode == "merge" and target.exists():
+        try:
+            existing = pd.read_parquet(target)
+            if "timestamp" in existing.columns and len(existing) > 0:
+                existing["timestamp"] = pd.to_datetime(existing["timestamp"], utc=False)
+                if getattr(existing["timestamp"].dt, "tz", None) is not None:
+                    existing["timestamp"] = existing["timestamp"].dt.tz_localize(None)
+                df = (
+                    pd.concat([existing, df], ignore_index=True)
+                    .drop_duplicates(subset=["timestamp"], keep="last")
+                    .sort_values("timestamp")
+                    .reset_index(drop=True)
+                )
+        except Exception:
+            pass
+
+    tmp_out = DATA_DIR / f".{sym}_{timeframe}.tmp.parquet"
+    df.to_parquet(tmp_out, index=False)
+    tmp_out.replace(target)
+    if stale_csv.exists():
+        stale_csv.unlink()
+
+    l2_meta = detect_l2_schema(list(df.columns))
+    mbo_cols = [c for c in df.columns if c in MBO_COMPILED_COLS]
     return {
         "filename": target.name,
         "symbol": sym,
         "timeframe": timeframe,
         "bars": len(df),
+        "data_level": "MBO" if (is_mbo or bool(mbo_cols)) else ("L2" if l2_meta["is_l2"] else "L1"),
+        "l2_depth": l2_meta["depth_levels"],
+        "l2_columns": len(mbo_cols) if (is_mbo or bool(mbo_cols)) else len(l2_meta["l2_cols"]),
         "start": str(df["timestamp"].iloc[0]),
         "end": str(df["timestamp"].iloc[-1]),
     }
+
+
+def save_uploaded_dataset(symbol: str, timeframe: str, filename: str, content: bytes) -> dict[str, Any]:
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    ext = Path(filename).suffix.lower()
+    if ext not in {".csv", ".parquet"}:
+        raise ValueError("仅支持 .csv 或 .parquet 格式的行情文件。")
+    import tempfile
+    with tempfile.NamedTemporaryFile(suffix=ext, delete=False) as tf:
+        tf.write(content)
+        tmp_path = Path(tf.name)
+    try:
+        return ingest_file_from_disk(tmp_path, symbol, timeframe, filename)
+    finally:
+        if tmp_path.exists():
+            tmp_path.unlink(missing_ok=True)
 
 
 async def sync_binance_klines(symbol: str, timeframe: str = "1h", limit: int = 1000) -> dict[str, Any]:

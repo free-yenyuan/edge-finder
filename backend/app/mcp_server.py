@@ -18,8 +18,9 @@ mcp = _MCPServer(
         "Supports CME Futures (ES/NQ/GC), VIX (CBOE Volatility Index), and Crypto (BTCUSDT/ETHUSDT), "
         "automatic finer-to-coarser timeframe aggregation, 3-step IS/OOS/FULL validation, "
         "200x-faster NumPy vectorized backtesting via `generate_signals(df)` (with built-in zero-lookahead "
-        "cross-instrument helpers `align_symbol(df, 'VIX')` / `load_symbol('VIX')` AND full Level 2 orderbook "
-        "depth execution + C-speed `compute_l2_features(df, levels=5)` returning mid/spread/microprice/obi/ofi), "
+        "cross-instrument helpers `align_symbol(df, 'VIX')` / `load_symbol('VIX')`, full Level 2 orderbook "
+        "depth execution + C-speed `compute_l2_features(df, levels=10)`, AND Level 3 MBO order-flow "
+        "streaming compilation + C-speed `compute_mbo_features(df)` returning mbo_ofi/mbo_delta/mbo_cvd/mbo_cancel_ratio), "
         "plus Backtrader `bt.Strategy` compatibility."
     ),
 )
