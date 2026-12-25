@@ -1,7 +1,15 @@
 "use client";
 
 import React, { useCallback, useEffect, useState } from "react";
-import { BarChart3, Plus, Settings, TrendingUp } from "lucide-react";
+import {
+  ArrowLeft,
+  Bot,
+  Database,
+  PanelRightClose,
+  PanelRightOpen,
+  Plus,
+  Settings,
+} from "lucide-react";
 import {
   api,
   type BacktestRun,
@@ -9,18 +17,25 @@ import {
   type CompareItem,
   type DatasetInfo,
   type LLMSettings,
+  type McpInfo,
   type Strategy,
 } from "@/lib/api";
+import { StrategyHub } from "@/components/StrategyHub";
+import { DataCenterView } from "@/components/DataCenterView";
 import { AgentChat } from "@/components/AgentChat";
 import { BacktestPanel } from "@/components/BacktestPanel";
 import { CompareView } from "@/components/CompareView";
 import { NewStrategyModal } from "@/components/NewStrategyModal";
 import { SettingsModal } from "@/components/SettingsModal";
+import { McpModal } from "@/components/McpModal";
 
 export default function HomePage() {
   const [strategies, setStrategies] = useState<Strategy[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [viewMode, setViewMode] = useState<"workbench" | "compare">("workbench");
+  const [viewMode, setViewMode] = useState<"hub" | "detail" | "compare" | "data">("hub");
+  const [copilotOpen, setCopilotOpen] = useState(true);
+  const [copilotWidth, setCopilotWidth] = useState<number>(380);
+  const [resizingCopilot, setResizingCopilot] = useState(false);
 
   const [activeStrategy, setActiveStrategy] = useState<Strategy | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -29,24 +44,33 @@ export default function HomePage() {
 
   const [compareItems, setCompareItems] = useState<CompareItem[]>([]);
   const [datasets, setDatasets] = useState<DatasetInfo[]>([]);
+  const [knownInstruments, setKnownInstruments] = useState<
+    Array<{ symbol: string; name: string; market_type: "futures" | "crypto" }>
+  >([]);
   const [llmSettings, setLlmSettings] = useState<LLMSettings | null>(null);
+  const [mcpInfo, setMcpInfo] = useState<McpInfo | null>(null);
 
   const [sendingChat, setSendingChat] = useState(false);
   const [runningManual, setRunningManual] = useState(false);
+  const [isRatio, setIsRatio] = useState<number>(0.7);
   const [showNewModal, setShowNewModal] = useState(false);
-  const [showSettingsModal, setShowSettingsModal] = useState(false);
+  const [showMcpModal, setShowMcpModal] = useState(false);
+  const [settingsTab, setSettingsTab] = useState<"llm" | "data" | null>(null);
   const [bootError, setBootError] = useState<string | null>(null);
 
   const loadMeta = useCallback(async () => {
     try {
-      const [strats, inst, llm] = await Promise.all([
+      const [strats, inst, llm, mcp] = await Promise.all([
         api.listStrategies(),
         api.getInstruments(),
         api.getLLMSettings(),
+        api.getMcpInfo().catch(() => null),
       ]);
       setStrategies(strats);
       setDatasets(inst.datasets);
+      setKnownInstruments(inst.known);
       setLlmSettings(llm);
+      if (mcp) setMcpInfo(mcp);
       setBootError(null);
       return strats;
     } catch (err) {
@@ -77,17 +101,58 @@ export default function HomePage() {
   }, []);
 
   useEffect(() => {
-    loadMeta().then((strats) => {
-      if (strats.length > 0) {
-        setSelectedId(strats[0].id);
-        loadStrategyDetail(strats[0].id);
+    loadMeta();
+    try {
+      const saved = Number(localStorage.getItem("edgefinder_copilot_width"));
+      if (saved >= 300 && saved <= 760) setCopilotWidth(saved);
+    } catch {
+      // ignore
+    }
+  }, [loadMeta]);
+
+  const startResizeCopilot = (e: React.MouseEvent) => {
+    e.preventDefault();
+    setResizingCopilot(true);
+    const startX = e.clientX;
+    const startWidth = copilotWidth;
+    document.body.style.cursor = "col-resize";
+    document.body.style.userSelect = "none";
+
+    const onMove = (ev: MouseEvent) => {
+      const delta = startX - ev.clientX;
+      const maxW = Math.min(760, Math.floor(window.innerWidth * 0.55));
+      const nextW = Math.max(300, Math.min(maxW, startWidth + delta));
+      setCopilotWidth(nextW);
+    };
+
+    const onUp = () => {
+      setResizingCopilot(false);
+      document.body.style.cursor = "";
+      document.body.style.userSelect = "";
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+      try {
+        setCopilotWidth((cur) => {
+          localStorage.setItem("edgefinder_copilot_width", String(cur));
+          return cur;
+        });
+      } catch {
+        // ignore
       }
-    });
-  }, [loadMeta, loadStrategyDetail]);
+    };
+
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  };
+
+  const handleOpenHub = () => {
+    setViewMode("hub");
+    loadMeta();
+  };
 
   const handleSelectStrategy = (id: string) => {
-    setViewMode("workbench");
     setSelectedId(id);
+    setViewMode("detail");
     loadStrategyDetail(id);
   };
 
@@ -96,11 +161,12 @@ export default function HomePage() {
     loadCompare();
   };
 
-  const handleSendChat = async (text: string) => {
+  const handleSendChat = async (text: string, autoBacktest = true) => {
     if (!activeStrategy) return;
     setSendingChat(true);
     try {
-      const res = await api.chatWithAgent(activeStrategy.id, text, true);
+      // Step 1: Agent always iterates strictly on In-Sample (IS) data
+      const res = await api.chatWithAgent(activeStrategy.id, text, autoBacktest, "is", isRatio);
       setMessages((prev) => [...prev, res.user_message, res.assistant_message]);
       if (res.backtest_run) {
         setRuns((prev) => [res.backtest_run!, ...prev]);
@@ -117,14 +183,31 @@ export default function HomePage() {
     }
   };
 
-  const handleRunManual = async (code: string) => {
+  const handleRunManual = async (
+    code: string,
+    splitMode: "is" | "oos" | "full" = "is",
+    overrideRatio?: number
+  ) => {
     if (!activeStrategy) return;
+    const ratioToUse = overrideRatio ?? isRatio;
     setRunningManual(true);
     try {
-      const run = await api.runBacktest(activeStrategy.id, code, "手动编辑运行");
-      setRuns((prev) => [run, ...prev]);
-      setSelectedRunId(run.id);
-      setActiveStrategy((prev) => (prev ? { ...prev, current_code: code } : prev));
+      const notes =
+        splitMode === "oos"
+          ? `Step 2 · OOS 样本外盲测 (后 ${Math.round((1 - ratioToUse) * 100)}%)`
+          : splitMode === "full"
+          ? "Step 3 · FULL 全样本回测 (100%)"
+          : `Step 1 · IS 样本内回测 (前 ${Math.round(ratioToUse * 100)}%)`;
+      const run = await api.runBacktest(activeStrategy.id, code, notes, splitMode, ratioToUse);
+      if (splitMode === "oos") {
+        // Reload full detail so the AI diagnostic IS-vs-OOS chat message appears immediately
+        await loadStrategyDetail(activeStrategy.id);
+        setSelectedRunId(run.id);
+      } else {
+        setRuns((prev) => [run, ...prev]);
+        setSelectedRunId(run.id);
+        setActiveStrategy((prev) => (prev ? { ...prev, current_code: code } : prev));
+      }
       await loadMeta();
     } catch (err) {
       alert(err instanceof Error ? err.message : "回测失败");
@@ -137,166 +220,193 @@ export default function HomePage() {
     if (!activeStrategy) return;
     if (!confirm(`确定删除策略「${activeStrategy.name}」及其所有回测记录吗？`)) return;
     await api.deleteStrategy(activeStrategy.id);
-    const remaining = await loadMeta();
-    if (remaining.length > 0) {
-      handleSelectStrategy(remaining[0].id);
-    } else {
-      setSelectedId(null);
-      setActiveStrategy(null);
-      setMessages([]);
-      setRuns([]);
-    }
+    await loadMeta();
+    setSelectedId(null);
+    setActiveStrategy(null);
+    setMessages([]);
+    setRuns([]);
+    setViewMode("hub");
   };
 
   const selectedRun = runs.find((r) => r.id === selectedRunId) || runs[0] || null;
 
   return (
-    <div className="app-shell">
-      <aside className="sidebar">
-        <div className="brand-bar">
-          <div className="brand-title">
-            <div className="brand-mark">EF</div>
-            <div>
-              <h1>EdgeFinder</h1>
-              <div className="brand-subtitle">AI Quant · Backtrader</div>
-            </div>
-          </div>
-        </div>
+    <div className="editorial-shell">
+      {/* Top Minimal Editorial Navigation */}
+      <header className="editorial-topbar">
+        <button type="button" className="editorial-brand" onClick={handleOpenHub}>
+          <span className="editorial-brand-mark mono">EF</span>
+          <span className="editorial-brand-name">EdgeFinder</span>
+        </button>
 
-        <div className="sidebar-actions">
+        <nav className="editorial-nav" aria-label="主导航">
+          <button
+            type="button"
+            className={`editorial-nav-link ${viewMode === "hub" ? "active" : ""}`}
+            onClick={handleOpenHub}
+          >
+            策略总览 <span className="mono nav-count">{strategies.length}</span>
+          </button>
+          <button
+            type="button"
+            className={`editorial-nav-link ${viewMode === "compare" ? "active" : ""}`}
+            onClick={handleOpenCompare}
+          >
+            多策略横向对比
+          </button>
+          <button
+            type="button"
+            className={`editorial-nav-link ${viewMode === "data" ? "active" : ""}`}
+            onClick={() => {
+              setViewMode("data");
+              loadMeta();
+            }}
+          >
+            本地数据源 <span className="mono nav-count">{datasets.length}</span>
+          </button>
+          <button
+            type="button"
+            className="editorial-nav-link"
+            onClick={() => setSettingsTab("llm")}
+          >
+            <span
+              className={`status-dot ${llmSettings?.has_api_key ? "live" : "demo"}`}
+              style={{ marginRight: 6 }}
+            />
+            {llmSettings?.has_api_key ? llmSettings.model : "AI 演示模式"}
+          </button>
+          <button
+            type="button"
+            className="editorial-nav-link"
+            onClick={() => setShowMcpModal(true)}
+            title="查看 MCP 连接方式与可用工具"
+          >
+            <span
+              className={`status-dot ${mcpInfo?.available ? "live" : "demo"}`}
+              style={{ marginRight: 6 }}
+            />
+            MCP
+            {mcpInfo?.available && (
+              <span className="mono nav-count">{mcpInfo.tool_count}</span>
+            )}
+          </button>
+        </nav>
+
+        <div className="editorial-top-actions">
+          <button
+            type="button"
+            className="btn-secondary"
+            onClick={() => {
+              setViewMode("data");
+              loadMeta();
+            }}
+          >
+            <Database size={14} /> 导入数据
+          </button>
           <button
             id="new-strategy-btn"
+            type="button"
             className="btn-primary"
             onClick={() => setShowNewModal(true)}
           >
             <Plus size={15} /> 新建策略
           </button>
-          <button
-            id="compare-strategies-btn"
-            className={`btn-secondary ${viewMode === "compare" ? "active" : ""}`}
-            onClick={handleOpenCompare}
-          >
-            <BarChart3 size={14} /> 多策略横向对比
-          </button>
         </div>
+      </header>
 
-        <div className="sidebar-section-label">
-          <span>我的策略 ({strategies.length})</span>
-        </div>
-
-        <div className="strategy-list">
-          {strategies.map((s) => {
-            const ret = s.latest_run?.metrics?.total_return_pct;
-            const sr = s.latest_run?.metrics?.sharpe_ratio;
-            return (
-              <button
-                key={s.id}
-                type="button"
-                className={`strategy-item ${
-                  viewMode === "workbench" && selectedId === s.id ? "selected" : ""
-                }`}
-                onClick={() => handleSelectStrategy(s.id)}
-              >
-                <div className="strategy-item-top">
-                  <span className="strategy-item-name">{s.name}</span>
-                  {ret !== undefined && (
-                    <span
-                      className={`mono ${ret >= 0 ? "text-emerald" : "text-crimson"}`}
-                      style={{ fontSize: 12, fontWeight: 600 }}
-                    >
-                      {ret >= 0 ? "+" : ""}
-                      {ret.toFixed(1)}%
-                    </span>
-                  )}
-                </div>
-                <div className="strategy-item-meta">
-                  <span>
-                    <span
-                      className={`badge mono ${
-                        s.market_type === "futures" ? "badge-futures" : "badge-crypto"
-                      }`}
-                    >
-                      {s.symbol}
-                    </span>{" "}
-                    <span className="mono text-muted">{s.timeframe}</span>
-                  </span>
-                  <span className="mono text-muted">
-                    {sr !== undefined ? `SR ${sr.toFixed(2)}` : "未回测"}
-                  </span>
-                </div>
-              </button>
-            );
-          })}
-        </div>
-
-        <div className="sidebar-footer">
-          <div className="llm-status-pill">
-            <span>
-              <span
-                className={`status-dot ${llmSettings?.has_api_key ? "live" : "demo"}`}
-              />
-              {llmSettings?.has_api_key ? llmSettings.model : "内置演示模式"}
-            </span>
-            <span className="mono text-muted">{datasets.length} 数据集</span>
-          </div>
-          <button
-            id="open-settings-btn"
-            className="btn-secondary"
-            onClick={() => setShowSettingsModal(true)}
-          >
-            <Settings size={14} /> 模型 & 数据源设置
-          </button>
-        </div>
-      </aside>
-
-      <main style={{ minWidth: 0, height: "100vh", overflow: "hidden" }}>
+      {/* Main Content Area */}
+      <main className="editorial-main">
         {bootError ? (
           <div className="empty-state" style={{ height: "100%" }}>
             <div className="error-banner" style={{ maxWidth: 480 }}>
               无法连接后端服务：{bootError}
             </div>
-            <button className="btn-secondary" onClick={() => loadMeta()}>
+            <button type="button" className="btn-secondary" onClick={() => loadMeta()}>
               重试连接
             </button>
           </div>
+        ) : viewMode === "hub" ? (
+          <StrategyHub
+            strategies={strategies}
+            datasets={datasets}
+            onSelectStrategy={handleSelectStrategy}
+            onNewStrategy={() => setShowNewModal(true)}
+            onOpenCompare={handleOpenCompare}
+          />
+        ) : viewMode === "data" ? (
+          <DataCenterView
+            datasets={datasets}
+            knownInstruments={knownInstruments}
+            onDataChanged={async () => {
+              await loadMeta();
+            }}
+          />
         ) : viewMode === "compare" ? (
           <CompareView
             items={compareItems}
             onSelectStrategy={handleSelectStrategy}
           />
         ) : activeStrategy ? (
-          <div className="workspace-split">
-            <AgentChat
-              strategy={activeStrategy}
-              messages={messages}
-              runs={runs}
-              selectedRunId={selectedRun?.id || null}
-              sending={sendingChat}
-              onSend={handleSendChat}
-              onSelectRun={setSelectedRunId}
-              onDeleteStrategy={handleDeleteStrategy}
-            />
-            <BacktestPanel
-              strategy={activeStrategy}
-              runs={runs}
-              selectedRun={selectedRun}
-              runningManual={runningManual}
-              onSelectRun={setSelectedRunId}
-              onRunManualCode={handleRunManual}
-            />
+          <div
+            className={`detail-studio ${copilotOpen ? "with-copilot" : ""}`}
+            style={
+              copilotOpen
+                ? { gridTemplateColumns: `1fr ${copilotWidth}px` }
+                : undefined
+            }
+          >
+            <div className="detail-studio-main">
+              <BacktestPanel
+                strategy={activeStrategy}
+                strategies={strategies}
+                runs={runs}
+                selectedRun={selectedRun}
+                runningManual={runningManual}
+                isRatio={isRatio}
+                copilotOpen={copilotOpen}
+                onBackToHub={handleOpenHub}
+                onSelectStrategy={handleSelectStrategy}
+                onDeleteStrategy={handleDeleteStrategy}
+                onToggleCopilot={() => setCopilotOpen((v) => !v)}
+                onChangeIsRatio={setIsRatio}
+                onSelectRun={(id) => setSelectedRunId(id)}
+                onRunManualCode={(code, mode, ratio) => handleRunManual(code, mode, ratio)}
+              />
+            </div>
+
+            {copilotOpen && (
+              <aside className="detail-copilot-col">
+                <div
+                  className={`copilot-resizer ${resizingCopilot ? "active" : ""}`}
+                  onMouseDown={startResizeCopilot}
+                  onDoubleClick={() => {
+                    setCopilotWidth(380);
+                    try {
+                      localStorage.setItem("edgefinder_copilot_width", "380");
+                    } catch {
+                      // ignore
+                    }
+                  }}
+                  title="左右拖拽调整 AI 副驾驶宽度（双击恢复默认）"
+                />
+                <AgentChat
+                  strategy={activeStrategy}
+                  messages={messages}
+                  runs={runs}
+                  selectedRunId={selectedRun?.id || null}
+                  sending={sendingChat}
+                  isRatio={isRatio}
+                  onSend={handleSendChat}
+                  onSelectRun={(id) => setSelectedRunId(id)}
+                  onCloseCopilot={() => setCopilotOpen(false)}
+                />
+              </aside>
+            )}
           </div>
         ) : (
           <div className="empty-state" style={{ height: "100%" }}>
-            <TrendingUp size={36} className="text-emerald" />
-            <div style={{ fontSize: 16, fontWeight: 600, color: "var(--text-primary)" }}>
-              开始你的第一个 AI 量化策略
-            </div>
-            <p style={{ maxWidth: 420 }}>
-              点击「新建策略」选择芝加哥期货（ES/NQ/GC）或加密货币标的，然后用自然语言与 AI Agent 共创 Backtrader 策略。
-            </p>
-            <button className="btn-primary" onClick={() => setShowNewModal(true)}>
-              <Plus size={15} /> 新建策略
-            </button>
+            <Bot size={32} className="text-muted" />
+            <div style={{ fontSize: 15, fontWeight: 600 }}>正在加载策略工作台...</div>
           </div>
         )}
       </main>
@@ -313,11 +423,18 @@ export default function HomePage() {
         />
       )}
 
-      {showSettingsModal && (
+      {settingsTab && (
         <SettingsModal
-          onClose={() => setShowSettingsModal(false)}
-          onSettingsUpdated={() => loadMeta()}
+          initialTab={settingsTab}
+          onClose={() => setSettingsTab(null)}
+          onSettingsUpdated={() => {
+            loadMeta();
+          }}
         />
+      )}
+
+      {showMcpModal && (
+        <McpModal info={mcpInfo} onClose={() => setShowMcpModal(false)} />
       )}
     </div>
   );

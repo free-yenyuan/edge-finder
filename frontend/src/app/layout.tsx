@@ -26,8 +26,8 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="zh-CN" className={`${ibmPlex.variable} ${jetbrainsMono.variable}`}>
-      <body>{children}</body>
+    <html lang="zh-CN" className={`${ibmPlex.variable} ${jetbrainsMono.variable}`} suppressHydrationWarning>
+      <body suppressHydrationWarning>{children}</body>
     </html>
   );
 }

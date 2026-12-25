@@ -9,7 +9,7 @@ class StrategyCreate(BaseModel):
     description: str = ""
     symbol: str = Field(default="ES", description="ES, NQ, GC, BTCUSDT, ETHUSDT, or custom")
     market_type: Literal["futures", "crypto"] = "futures"
-    timeframe: str = Field(default="1h", description="15m, 1h, 4h, 1d")
+    timeframe: str = Field(default="1h", description="1s, 5s, 15s, 30s, 1m, 5m, 15m, 30m, 1h, 4h, 1d")
     initial_capital: float = Field(default=100000.0, gt=0)
     commission: float | None = None
     slippage: float | None = None
@@ -34,6 +34,8 @@ class StrategyUpdate(BaseModel):
 class ChatRequest(BaseModel):
     message: str = Field(..., min_length=1)
     auto_backtest: bool = True
+    split_mode: Literal["is", "oos", "full"] = "is"
+    is_ratio: float = Field(default=0.7, ge=0.5, le=0.9)
 
 
 class RunBacktestRequest(BaseModel):
@@ -41,6 +43,8 @@ class RunBacktestRequest(BaseModel):
     start_date: str | None = None
     end_date: str | None = None
     notes: str = "Manual run"
+    split_mode: Literal["is", "oos", "full"] = "is"
+    is_ratio: float = Field(default=0.7, ge=0.5, le=0.9)
 
 
 class LLMSettingsUpdate(BaseModel):
@@ -48,6 +52,11 @@ class LLMSettingsUpdate(BaseModel):
     base_url: str = "https://api.openai.com/v1"
     model: str = "gpt-4o-mini"
     temperature: float = 0.2
+
+
+class LLMModelsRequest(BaseModel):
+    base_url: str | None = None
+    api_key: str | None = None
 
 
 class BinanceSyncRequest(BaseModel):

@@ -10,6 +10,7 @@ from . import agent, backtest_engine, data_loader, database
 from .models import (
     BinanceSyncRequest,
     ChatRequest,
+    LLMModelsRequest,
     LLMSettingsUpdate,
     RunBacktestRequest,
     StrategyCreate,
@@ -175,6 +176,60 @@ def health() -> dict[str, Any]:
     return {"status": "ok", "engine": "backtrader"}
 
 
+@app.get("/api/mcp/info")
+def get_mcp_info() -> dict[str, Any]:
+    import sys
+    from pathlib import Path
+
+    backend_dir = str(Path(__file__).resolve().parent.parent)
+    python_path = sys.executable
+    available = False
+    tools: list[dict[str, str]] = []
+    try:
+        from . import mcp_server
+
+        available = True
+        # Inspect registered tool list cleanly
+        raw_tools = [
+            ("list_datasets", "列出本地行情数据集、周期覆盖与缺口诊断"),
+            ("sync_binance_data", "从 Binance 公开接口同步加密 K 线"),
+            ("list_strategies", "列出全部策略与最新回测核心指标"),
+            ("get_strategy", "获取单策略参数、代码、对话与历史版本"),
+            ("create_strategy", "创建新的期货/加密量化策略"),
+            ("delete_strategy", "删除指定策略及其回测记录"),
+            ("run_backtest", "执行 IS / OOS / FULL 高速回测"),
+            ("run_three_step_validation", "一键执行 Step1 IS → Step2 OOS → Step3 FULL 三步验证"),
+            ("compare_strategies", "横向对比所有策略最新绩效"),
+            ("chat_with_agent", "通过自然语言让 AI 迭代策略并自动回测"),
+        ]
+        tools = [{"name": n, "description": d} for n, d in raw_tools]
+        _ = mcp_server.mcp
+    except Exception:
+        available = False
+
+    stdio_config = {
+        "mcpServers": {
+            "edge-finder": {
+                "command": python_path,
+                "args": ["-m", "app.mcp_server"],
+                "cwd": backend_dir,
+            }
+        }
+    }
+    http_command = f'cd "{backend_dir}"; "{python_path}" -m app.mcp_server --transport streamable-http --host 127.0.0.1 --port 8001'
+    sse_command = f'cd "{backend_dir}"; "{python_path}" -m app.mcp_server --transport sse --host 127.0.0.1 --port 8001'
+
+    return {
+        "available": available,
+        "server_name": "edge-finder",
+        "tool_count": len(tools),
+        "tools": tools,
+        "stdio_config": stdio_config,
+        "http_command": http_command,
+        "sse_command": sse_command,
+    }
+
+
 @app.get("/api/instruments")
 def get_instruments() -> dict[str, Any]:
     return {
@@ -206,6 +261,17 @@ async def sync_binance(req: BinanceSyncRequest) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail=f"拉取 Binance 数据失败: {exc}")
 
 
+@app.delete("/api/data/{filename}")
+def delete_dataset(filename: str) -> dict[str, Any]:
+    if "/" in filename or "\\" in filename or ".." in filename:
+        raise HTTPException(status_code=400, detail="非法文件名")
+    target = data_loader.DATA_DIR / filename
+    if not target.exists() or target.suffix.lower() not in {".csv", ".parquet"}:
+        raise HTTPException(status_code=404, detail="数据文件不存在")
+    target.unlink()
+    return {"status": "ok", "deleted": filename}
+
+
 @app.get("/api/settings/llm")
 def get_llm_settings() -> dict[str, Any]:
     cfg = database.get_llm_settings()
@@ -232,6 +298,43 @@ def update_llm_settings(req: LLMSettingsUpdate) -> dict[str, Any]:
         "temperature": saved["temperature"],
         "has_api_key": saved["has_api_key"],
     }
+
+
+@app.post("/api/settings/llm/models")
+async def list_llm_models(req: LLMModelsRequest) -> dict[str, Any]:
+    import httpx
+
+    saved = database.get_llm_settings()
+    base_url = (req.base_url or saved.get("base_url") or "https://api.openai.com/v1").strip().rstrip("/")
+    api_key = (req.api_key if req.api_key is not None and req.api_key.strip() else saved.get("api_key") or "").strip()
+
+    headers: dict[str, str] = {"Accept": "application/json"}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+
+    url = f"{base_url}/models"
+    try:
+        async with httpx.AsyncClient(timeout=12.0) as client:
+            resp = await client.get(url, headers=headers)
+            resp.raise_for_status()
+            payload = resp.json()
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"获取模型列表失败 ({url}): {exc}")
+
+    raw_items = payload.get("data") if isinstance(payload, dict) else payload
+    models: list[str] = []
+    if isinstance(raw_items, list):
+        for item in raw_items:
+            if isinstance(item, dict) and item.get("id"):
+                mid = str(item["id"]).strip()
+                if mid.startswith("models/"):
+                    mid = mid[len("models/"):]
+                models.append(mid)
+            elif isinstance(item, str) and item.strip():
+                models.append(item.strip())
+
+    models = sorted(set(models))
+    return {"models": models, "count": len(models)}
 
 
 @app.get("/api/strategies")
@@ -294,18 +397,33 @@ def run_manual_backtest(strategy_id: str, req: RunBacktestRequest) -> dict[str, 
     if not code.strip():
         raise HTTPException(status_code=400, detail="策略代码为空，请先让 AI 编写策略或手动输入代码。")
 
+    existing_runs = database.list_backtest_runs(strategy_id)
     try:
         result = backtest_engine.run_backtest(
-            strat, code, start_date=req.start_date, end_date=req.end_date
+            strat,
+            code,
+            start_date=req.start_date,
+            end_date=req.end_date,
+            split_mode=req.split_mode,
+            is_ratio=req.is_ratio,
         )
     except Exception as exc:
         result = {"status": "error", "error_message": str(exc)}
+
+    mode_label = (
+        f"Step 2 · OOS 样本外盲测 (后 {int(round((1 - req.is_ratio) * 100))}%)"
+        if req.split_mode == "oos"
+        else f"Step 1 · IS 样本内回测 (前 {int(round(req.is_ratio * 100))}%)"
+        if req.split_mode == "is"
+        else "Step 3 · FULL 全样本回测 (100%)"
+    )
+    run_notes = req.notes if req.notes and req.notes != "Manual run" else mode_label
 
     run = database.save_backtest_run(
         strategy_id=strategy_id,
         status=result["status"],
         code=code,
-        notes=req.notes,
+        notes=run_notes,
         error_message=result.get("error_message"),
         metrics=result.get("metrics"),
         equity_curve=result.get("equity_curve"),
@@ -313,6 +431,50 @@ def run_manual_backtest(strategy_id: str, req: RunBacktestRequest) -> dict[str, 
         trades=result.get("trades"),
         monthly_returns=result.get("monthly_returns"),
     )
+
+    if req.split_mode == "oos" and run["status"] == "success":
+        om = run["metrics"]
+        latest_is = next(
+            (
+                r
+                for r in existing_runs
+                if r["status"] == "success" and r.get("metrics", {}).get("split_mode", "is") == "is"
+            ),
+            None,
+        )
+        oos_ret = om.get("total_return_pct", 0.0)
+        oos_sr = om.get("sharpe_ratio", 0.0)
+        oos_dd = om.get("max_drawdown_pct", 0.0)
+        if latest_is:
+            im = latest_is["metrics"]
+            is_sr = im.get("sharpe_ratio", 0.0)
+            is_ret = im.get("total_return_pct", 0.0)
+            verdict = (
+                "OOS 样本外保持正向收益且夏普稳健，策略泛化能力通过检验。"
+                if oos_ret > 0 and oos_sr >= 0.8
+                else "OOS 样本外收益为正但较样本内有所衰减，建议放宽参数或降低仓位复测。"
+                if oos_ret > 0
+                else "⚠️ 疑似过拟合：OOS 样本外转为亏损，建议返回 Step 1 简化策略逻辑，切勿针对 OOS 调参。"
+            )
+            msg = (
+                f"**Step 2 · OOS 样本外盲测完成**（`{om.get('start_date')} → {om.get('end_date')}`，保留后 {int(round((1 - req.is_ratio) * 100))}% 数据）：\n\n"
+                f"- **IS 样本内 (v{latest_is['version']})**：收益 `{is_ret:+.2f}%` · Sharpe `{is_sr:.2f}`\n"
+                f"- **OOS 样本外 (v{run['version']})**：收益 `{oos_ret:+.2f}%` · Sharpe `{oos_sr:.2f}` · 最大回撤 `{oos_dd:.2f}%` · 成交 `{om.get('total_trades', 0)}` 笔\n\n"
+                f"> {verdict}"
+            )
+        else:
+            msg = (
+                f"**Step 2 · OOS 样本外盲测完成**（`{om.get('start_date')} → {om.get('end_date')}`）：\n\n"
+                f"- 收益 `{oos_ret:+.2f}%` · Sharpe `{oos_sr:.2f}` · 最大回撤 `{oos_dd:.2f}%` · 成交 `{om.get('total_trades', 0)}` 笔"
+            )
+        database.add_message(
+            strategy_id=strategy_id,
+            role="assistant",
+            content=msg,
+            code_snapshot=code,
+            backtest_run_id=run["id"],
+        )
+
     return run
 
 
@@ -351,7 +513,9 @@ async def chat_with_agent(strategy_id: str, req: ChatRequest) -> dict[str, Any]:
 
     if code and req.auto_backtest:
         try:
-            result = backtest_engine.run_backtest(strat, code)
+            result = backtest_engine.run_backtest(
+                strat, code, split_mode=req.split_mode, is_ratio=req.is_ratio
+            )
         except Exception as exc:
             result = {"status": "error", "error_message": str(exc)}
 
@@ -366,18 +530,27 @@ async def chat_with_agent(strategy_id: str, req: ChatRequest) -> dict[str, Any]:
                 if not fixed_code:
                     break
                 final_code = fixed_code
-                result = backtest_engine.run_backtest(strat, final_code)
+                result = backtest_engine.run_backtest(
+                    strat, final_code, split_mode=req.split_mode, is_ratio=req.is_ratio
+                )
                 if result["status"] == "success":
                     final_reply = f"{reply_text}\n\n---\n*（自动修复了代码运行报错并重新完成回测）*\n{fix_reply}"
                     break
             except Exception:
                 break
 
+        step_prefix = (
+            f"Step 1 · IS ({int(round(req.is_ratio * 100))}%)"
+            if req.split_mode == "is"
+            else f"Step 2 · OOS ({int(round((1 - req.is_ratio) * 100))}%)"
+            if req.split_mode == "oos"
+            else "全样本"
+        )
         run_record = database.save_backtest_run(
             strategy_id=strategy_id,
             status=result["status"],
             code=final_code or code,
-            notes=f"AI Agent: {req.message[:48]}",
+            notes=f"{step_prefix} · {req.message[:42]}",
             error_message=result.get("error_message"),
             metrics=result.get("metrics"),
             equity_curve=result.get("equity_curve"),

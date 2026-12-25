@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useRef, useState } from "react";
 import { X } from "lucide-react";
 import { api, type DatasetInfo, type Strategy } from "@/lib/api";
 
@@ -84,6 +84,7 @@ export function NewStrategyModal({
   const [positionSize, setPositionSize] = useState("1");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const backdropMouseDown = useRef(false);
 
   const customSymbols = Array.from(
     new Set(datasets.map((d) => d.symbol).filter((s) => !(s in INSTRUMENT_DEFAULTS)))
@@ -132,8 +133,19 @@ export function NewStrategyModal({
   };
 
   return (
-    <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+    <div
+      className="modal-backdrop"
+      onMouseDown={(e) => {
+        backdropMouseDown.current = e.target === e.currentTarget;
+      }}
+      onClick={(e) => {
+        if (backdropMouseDown.current && e.target === e.currentTarget) {
+          onClose();
+        }
+        backdropMouseDown.current = false;
+      }}
+    >
+      <div className="modal-card">
         <div className="modal-header">
           <h3>新建量化策略</h3>
           <button className="btn-ghost" onClick={onClose} aria-label="关闭">
@@ -194,7 +206,14 @@ export function NewStrategyModal({
                   value={timeframe}
                   onChange={(e) => setTimeframe(e.target.value)}
                 >
+                  <option value="1s">1 秒 (1s)</option>
+                  <option value="5s">5 秒 (5s)</option>
+                  <option value="15s">15 秒 (15s)</option>
+                  <option value="30s">30 秒 (30s)</option>
+                  <option value="1m">1 分钟 (1m)</option>
+                  <option value="5m">5 分钟 (5m)</option>
                   <option value="15m">15 分钟 (15m)</option>
+                  <option value="30m">30 分钟 (30m)</option>
                   <option value="1h">1 小时 (1h)</option>
                   <option value="4h">4 小时 (4h)</option>
                   <option value="1d">日线 (1d)</option>

@@ -1,384 +1,1186 @@
-"use client";
+﻿"use client";
 
-import React, { useEffect, useState } from "react";
-import { Activity, Code2, History, ListOrdered, Play } from "lucide-react";
+import React, { useEffect, useMemo, useState } from "react";
+import {
+  Activity,
+  ArrowLeft,
+  ArrowRight,
+  Code2,
+  Grid3X3,
+  History,
+  ListOrdered,
+  PanelRightOpen,
+  Play,
+  RotateCcw,
+  Trash2,
+} from "lucide-react";
 import type { BacktestRun, Strategy } from "@/lib/api";
-import { DrawdownChart, EquityChart } from "./Charts";
+import { computeQuantAnalytics } from "@/lib/quantStats";
+import { EdgeEquityChart } from "@/components/EdgeEquityChart";
 
-type TabKey = "performance" | "code" | "trades" | "history";
-
-function fmtSignedPct(v?: number): string {
+function fmtSigned(v: number | undefined, suffix = "", digits = 2): string {
   if (v === undefined || Number.isNaN(v)) return "—";
-  return `${v >= 0 ? "+" : ""}${v.toFixed(2)}%`;
+  const sign = v > 0 ? "+" : "";
+  return `${sign}${v.toFixed(digits)}${suffix}`;
 }
 
-function fmtUsd(v?: number): string {
+function fmtUsd(v: number | undefined): string {
   if (v === undefined || Number.isNaN(v)) return "—";
   const sign = v < 0 ? "-" : "";
-  return `${sign}$${Math.abs(v).toLocaleString("en-US", {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
+  return `${sign}$${Math.abs(v).toLocaleString(undefined, {
+    minimumFractionDigits: 0,
+    maximumFractionDigits: 0,
   })}`;
 }
 
+function CellSparkline({
+  values,
+  color = "#10b981",
+  area = false,
+}: {
+  values: number[];
+  color?: string;
+  area?: boolean;
+}) {
+  if (!values || values.length < 2) {
+    return (
+      <svg viewBox="0 0 92 28" width="92" height="28" className="cal-spark">
+        <line x1="2" y1="14" x2="90" y2="14" stroke="rgba(255,255,255,0.12)" strokeDasharray="3 3" />
+      </svg>
+    );
+  }
+  const min = Math.min(...values);
+  const max = Math.max(...values);
+  const range = max - min || 1;
+  const w = 92;
+  const h = 28;
+  const pts = values.map((v, i) => {
+    const x = 2 + (i / (values.length - 1)) * (w - 4);
+    const y = h - 3 - ((v - min) / range) * (h - 6);
+    return { x, y };
+  });
+  const d = pts.map((p, i) => `${i === 0 ? "M" : "L"}${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(" ");
+  const fillD = `${d} L${pts[pts.length - 1].x.toFixed(1)},${h} L${pts[0].x.toFixed(1)},${h} Z`;
+
+  return (
+    <svg viewBox={`0 0 ${w} ${h}`} width={w} height={h} className="cal-spark">
+      {area && <path d={fillD} fill={color} fillOpacity="0.14" />}
+      <path d={d} fill="none" stroke={color} strokeWidth="1.4" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
+function CellBarChart({ values }: { values: number[] }) {
+  if (!values || values.length === 0) return null;
+  const maxAbs = Math.max(...values.map((v) => Math.abs(v)), 1);
+  const w = 92;
+  const h = 28;
+  const barW = Math.max(1.5, (w - 4) / values.length - 1);
+  return (
+    <svg viewBox={`0 0 ${w} ${h}`} width={w} height={h} className="cal-spark">
+      <line x1="2" y1={h / 2} x2={w - 2} y2={h / 2} stroke="rgba(255,255,255,0.1)" />
+      {values.map((v, i) => {
+        const bh = Math.max(2, (Math.abs(v) / maxAbs) * (h / 2 - 2));
+        const x = 2 + i * (barW + 1);
+        const y = v >= 0 ? h / 2 - bh : h / 2;
+        return (
+          <rect
+            key={i}
+            x={x}
+            y={y}
+            width={barW}
+            height={bh}
+            rx="0.5"
+            fill={v >= 0 ? "#10b981" : "#ef4444"}
+            opacity="0.85"
+          />
+        );
+      })}
+    </svg>
+  );
+}
+
+type DetailTab = "overview" | "matrix" | "trades" | "code" | "history";
+
 export function BacktestPanel({
   strategy,
+  strategies,
   runs,
   selectedRun,
   runningManual,
+  isRatio,
+  copilotOpen,
+  onBackToHub,
+  onSelectStrategy,
+  onDeleteStrategy,
+  onToggleCopilot,
+  onChangeIsRatio,
   onSelectRun,
   onRunManualCode,
 }: {
   strategy: Strategy;
+  strategies: Strategy[];
   runs: BacktestRun[];
   selectedRun: BacktestRun | null;
   runningManual: boolean;
+  isRatio: number;
+  copilotOpen: boolean;
+  onBackToHub: () => void;
+  onSelectStrategy: (id: string) => void;
+  onDeleteStrategy: () => void;
+  onToggleCopilot: () => void;
+  onChangeIsRatio: (ratio: number) => void;
   onSelectRun: (runId: string) => void;
-  onRunManualCode: (code: string) => void;
+  onRunManualCode: (code: string, splitMode?: "is" | "oos" | "full", overrideRatio?: number) => void;
 }) {
-  const [tab, setTab] = useState<TabKey>("performance");
-  const [codeDraft, setCodeDraft] = useState(selectedRun?.code || strategy.current_code || "");
+  const [tab, setTab] = useState<DetailTab>("overview");
+  const [editableCode, setEditableCode] = useState(strategy.current_code || "");
 
   useEffect(() => {
-    setCodeDraft(selectedRun?.code || strategy.current_code || "");
-  }, [selectedRun?.id, strategy.id, strategy.current_code, selectedRun?.code]);
+    setEditableCode(selectedRun?.code || strategy.current_code || "");
+  }, [strategy.id, strategy.current_code, selectedRun?.id, selectedRun?.code]);
 
   const m = selectedRun?.metrics;
+  const activeSplitMode = m?.split_mode || "is";
+
+  const latestISRun = useMemo(
+    () =>
+      runs.find((r) => r.status === "success" && (r.metrics?.split_mode || "is") === "is") || null,
+    [runs]
+  );
+  const latestOOSRun = useMemo(
+    () => runs.find((r) => r.status === "success" && r.metrics?.split_mode === "oos") || null,
+    [runs]
+  );
+  const latestFullRun = useMemo(
+    () => runs.find((r) => r.status === "success" && r.metrics?.split_mode === "full") || null,
+    [runs]
+  );
+
+  const activeCode = selectedRun?.code || strategy.current_code || "";
+  const isPct = Math.round(isRatio * 100);
+  const oosPct = 100 - isPct;
+
+  const analytics = useMemo(
+    () =>
+      selectedRun && selectedRun.status === "success"
+        ? computeQuantAnalytics(selectedRun, strategy.initial_capital)
+        : null,
+    [selectedRun, strategy.initial_capital]
+  );
+
+  const ringRadius = 50;
+  const ringCirc = 2 * Math.PI * ringRadius;
+  const ringOffset = ringCirc * (1 - (analytics?.progressPct ?? 0) / 100);
+
+  const oosStale =
+    latestOOSRun?.metrics?.is_ratio !== undefined &&
+    Math.abs(latestOOSRun.metrics.is_ratio - isRatio) > 0.01;
 
   return (
-    <section className="workbench-pane" aria-label="策略回测结果分析工作台">
-      <div className="pane-header">
-        <div className="tab-bar">
-          <button
-            className={`tab-btn ${tab === "performance" ? "active" : ""}`}
-            onClick={() => setTab("performance")}
-          >
-            <Activity size={14} /> 回测表现
+    <div className="sd-shell">
+      {/* Left Caliber-Style Strategy Analysis Rail */}
+      <aside className="sd-rail" aria-label="策略分析导航">
+        <div className="sd-rail-top">
+          <button type="button" className="sd-back-btn" onClick={onBackToHub}>
+            <ArrowLeft size={13} /> 返回策略总览
           </button>
-          <button
-            className={`tab-btn ${tab === "code" ? "active" : ""}`}
-            onClick={() => setTab("code")}
-          >
-            <Code2 size={14} /> 策略代码
-          </button>
-          <button
-            className={`tab-btn ${tab === "trades" ? "active" : ""}`}
-            onClick={() => setTab("trades")}
-          >
-            <ListOrdered size={14} /> 交易明细
-            {selectedRun?.trades ? (
-              <span className="badge badge-neutral mono">{selectedRun.trades.length}</span>
-            ) : null}
-          </button>
-          <button
-            className={`tab-btn ${tab === "history" ? "active" : ""}`}
-            onClick={() => setTab("history")}
-          >
-            <History size={14} /> 历史版本
-            <span className="badge badge-neutral mono">{runs.length}</span>
-          </button>
-        </div>
 
-        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-          {selectedRun && (
-            <span className="badge badge-neutral mono">
-              v{selectedRun.version} · {m?.engine || "Backtrader"}
-            </span>
+          <div className="sd-identity">
+            <div className="sd-id-badges mono">
+              <span
+                className={`badge ${
+                  strategy.market_type === "futures" ? "badge-futures" : "badge-crypto"
+                }`}
+              >
+                {strategy.symbol}
+              </span>
+              <span className="badge badge-neutral">{strategy.timeframe}</span>
+              {selectedRun && (
+                <span className={`oos-mode-pill ${activeSplitMode}`}>
+                  v{selectedRun.version} · {activeSplitMode.toUpperCase()}
+                </span>
+              )}
+            </div>
+            <h1 className="sd-strat-name" title={strategy.name}>
+              {strategy.name}
+            </h1>
+            {m?.engine && (
+              <div className="sd-engine-tag mono">{m.engine}</div>
+            )}
+          </div>
+
+          {strategies.length > 1 && (
+            <select
+              className="sd-switcher-select"
+              value={strategy.id}
+              onChange={(e) => onSelectStrategy(e.target.value)}
+              aria-label="切换策略"
+            >
+              {strategies.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.name}
+                </option>
+              ))}
+            </select>
           )}
         </div>
-      </div>
 
-      <div className="workbench-body">
-        {!selectedRun && tab !== "code" ? (
-          <div className="empty-state">
-            <Activity size={32} className="text-muted" />
-            <div style={{ fontSize: 15, fontWeight: 500, color: "var(--text-primary)" }}>
-              尚未运行历史回测
+        {/* Vertical Editorial Section Nav */}
+        <nav className="sd-nav">
+          <div className="sd-nav-group-label">ANALYSIS</div>
+          <button
+            type="button"
+            className={`sd-nav-item ${tab === "overview" ? "active" : ""}`}
+            onClick={() => setTab("overview")}
+          >
+            <Activity size={15} />
+            <div className="sd-nav-text">
+              <span>总览与裁决</span>
+              <small>显著性检验与净值曲线</small>
             </div>
-            <p style={{ maxWidth: 400, fontSize: 13 }}>
-              在左侧对话框中向 AI Agent 描述你的交易想法，或切换到「策略代码」直接编写 Backtrader 策略并运行。
-            </p>
-          </div>
-        ) : null}
+          </button>
 
-        {selectedRun?.status === "error" && (
-          <div className="error-banner mono">
-            <strong>回测执行报错 (v{selectedRun.version})：</strong>
-            {"\n"}
-            {selectedRun.error_message}
-          </div>
-        )}
+          <button
+            type="button"
+            className={`sd-nav-item ${tab === "matrix" ? "active" : ""}`}
+            onClick={() => setTab("matrix")}
+          >
+            <Grid3X3 size={15} />
+            <div className="sd-nav-text">
+              <span>统计矩阵</span>
+              <small>15 项风控与月度分布</small>
+            </div>
+          </button>
 
-        {tab === "performance" && selectedRun && selectedRun.status === "success" && (
-          <>
-            <div className="kpi-strip">
-              <div className="kpi-card">
-                <span className="kpi-label">总收益率</span>
-                <span
-                  className={`kpi-value mono ${
-                    (m?.total_return_pct ?? 0) >= 0 ? "text-emerald" : "text-crimson"
+          <button
+            type="button"
+            className={`sd-nav-item ${tab === "trades" ? "active" : ""}`}
+            onClick={() => setTab("trades")}
+          >
+            <ListOrdered size={15} />
+            <div className="sd-nav-text">
+              <span>
+                交易明细{" "}
+                {selectedRun?.trades ? (
+                  <em className="mono sd-nav-count">{selectedRun.trades.length}</em>
+                ) : null}
+              </span>
+              <small>逐笔开平仓与手续费</small>
+            </div>
+          </button>
+
+          <div className="sd-nav-group-label" style={{ marginTop: 10 }}>
+            WORKSPACE
+          </div>
+          <button
+            type="button"
+            className={`sd-nav-item ${tab === "code" ? "active" : ""}`}
+            onClick={() => setTab("code")}
+          >
+            <Code2 size={15} />
+            <div className="sd-nav-text">
+              <span>策略代码</span>
+              <small>FastVector / Backtrader</small>
+            </div>
+          </button>
+
+          <button
+            type="button"
+            className={`sd-nav-item ${tab === "history" ? "active" : ""}`}
+            onClick={() => setTab("history")}
+          >
+            <History size={15} />
+            <div className="sd-nav-text">
+              <span>
+                历史版本 <em className="mono sd-nav-count">{runs.length}</em>
+              </span>
+              <small>IS / OOS / FULL 演进</small>
+            </div>
+          </button>
+        </nav>
+
+        {/* Bottom Specs & Delete */}
+        <div className="sd-rail-foot mono">
+          <div className="sd-spec-grid">
+            <div>
+              <span>初始资金</span>
+              <strong>{fmtUsd(strategy.initial_capital)}</strong>
+            </div>
+            <div>
+              <span>{strategy.market_type === "futures" ? "合约乘数" : "默认仓位"}</span>
+              <strong>
+                {strategy.market_type === "futures"
+                  ? `$${strategy.point_value}/pt`
+                  : `${Math.round(strategy.position_size * 100)}%`}
+              </strong>
+            </div>
+            <div>
+              <span>手续费</span>
+              <strong>
+                {strategy.market_type === "futures"
+                  ? `$${strategy.commission}/手`
+                  : `${(strategy.commission * 100).toFixed(2)}%`}
+              </strong>
+            </div>
+            <div>
+              <span>滑点</span>
+              <strong>
+                {strategy.market_type === "futures"
+                  ? `${strategy.slippage} pt`
+                  : `${(strategy.slippage * 100).toFixed(2)}%`}
+              </strong>
+            </div>
+          </div>
+
+          <button type="button" className="sd-delete-btn" onClick={onDeleteStrategy}>
+            <Trash2 size={13} /> 删除此策略
+          </button>
+        </div>
+      </aside>
+
+      {/* Main Content Stage */}
+      <section className="sd-stage">
+        {/* Single Unified Telemetry + 3-Step Pipeline Header */}
+        <header className="sd-topbar">
+          <div className="sd-step-pills">
+            <button
+              type="button"
+              className={`sd-step-pill is ${activeSplitMode === "is" ? "active" : ""}`}
+              onClick={() =>
+                latestISRun
+                  ? onSelectRun(latestISRun.id)
+                  : activeCode.trim() && onRunManualCode(activeCode, "is", isRatio)
+              }
+            >
+              <span className="sd-step-dot is" />
+              <span>IS {isPct}%</span>
+              {latestISRun && (
+                <strong
+                  className={`mono ${
+                    (latestISRun.metrics.total_return_pct ?? 0) >= 0 ? "text-emerald" : "text-crimson"
                   }`}
                 >
-                  {fmtSignedPct(m?.total_return_pct)}
-                </span>
-                <span className="kpi-sub mono">净盈亏 {fmtUsd(m?.net_pnl)}</span>
-              </div>
+                  {fmtSigned(latestISRun.metrics.total_return_pct, "%", 1)}
+                </strong>
+              )}
+            </button>
 
-              <div className="kpi-card">
-                <span className="kpi-label">夏普比率 (Sharpe)</span>
-                <span className="kpi-value mono">{m?.sharpe_ratio?.toFixed(2) ?? "—"}</span>
-                <span className="kpi-sub mono">Sortino {m?.sortino_ratio?.toFixed(2) ?? "—"}</span>
-              </div>
+            <button
+              type="button"
+              className={`sd-step-pill oos ${activeSplitMode === "oos" ? "active" : ""}`}
+              onClick={() =>
+                latestOOSRun
+                  ? onSelectRun(latestOOSRun.id)
+                  : activeCode.trim() && onRunManualCode(activeCode, "oos", isRatio)
+              }
+            >
+              <span className="sd-step-dot oos" />
+              <span>OOS {oosPct}%</span>
+              {latestOOSRun ? (
+                <strong
+                  className={`mono ${
+                    (latestOOSRun.metrics.total_return_pct ?? 0) >= 0 ? "text-emerald" : "text-crimson"
+                  }`}
+                >
+                  {fmtSigned(latestOOSRun.metrics.total_return_pct, "%", 1)}
+                  {oosStale && <em className="text-amber" style={{ fontStyle: "normal", marginLeft: 4 }}>!</em>}
+                </strong>
+              ) : (
+                <span className="text-muted">未测</span>
+              )}
+            </button>
 
-              <div className="kpi-card">
-                <span className="kpi-label">最大回撤</span>
-                <span className="kpi-value mono text-crimson">
-                  {m?.max_drawdown_pct !== undefined ? `${m.max_drawdown_pct.toFixed(2)}%` : "—"}
-                </span>
-                <span className="kpi-sub mono">{fmtUsd(m?.max_drawdown_abs)}</span>
-              </div>
+            <button
+              type="button"
+              className={`sd-step-pill full ${activeSplitMode === "full" ? "active" : ""}`}
+              onClick={() =>
+                latestFullRun
+                  ? onSelectRun(latestFullRun.id)
+                  : activeCode.trim() && onRunManualCode(activeCode, "full", isRatio)
+              }
+            >
+              <span className="sd-step-dot full" />
+              <span>FULL</span>
+              {latestFullRun ? (
+                <strong
+                  className={`mono ${
+                    (latestFullRun.metrics.total_return_pct ?? 0) >= 0 ? "text-emerald" : "text-crimson"
+                  }`}
+                >
+                  {fmtSigned(latestFullRun.metrics.total_return_pct, "%", 1)}
+                </strong>
+              ) : (
+                <span className="text-muted">未测</span>
+              )}
+            </button>
 
-              <div className="kpi-card">
-                <span className="kpi-label">胜率 (Win Rate)</span>
-                <span className="kpi-value mono">
-                  {m?.win_rate_pct !== undefined ? `${m.win_rate_pct.toFixed(1)}%` : "—"}
-                </span>
-                <span className="kpi-sub mono">
-                  多 {m?.long_trades ?? 0} / 空 {m?.short_trades ?? 0}
-                </span>
-              </div>
-
-              <div className="kpi-card">
-                <span className="kpi-label">盈亏比 (Profit Factor)</span>
-                <span className="kpi-value mono">{m?.profit_factor?.toFixed(2) ?? "—"}</span>
-                <span className="kpi-sub mono">单笔期望 {fmtUsd(m?.expectancy)}</span>
-              </div>
-
-              <div className="kpi-card">
-                <span className="kpi-label">成交笔数</span>
-                <span className="kpi-value mono">{m?.total_trades ?? 0}</span>
-                <span className="kpi-sub mono">均持 {m?.avg_bars_held ?? 0} 根K线</span>
-              </div>
+            <div className="oos-ratio-seg mono" title="切换 IS / OOS 切分比例并自动重跑 IS">
+              {[0.7, 0.75, 0.8].map((r) => (
+                <button
+                  key={r}
+                  type="button"
+                  disabled={runningManual}
+                  className={isRatio === r ? "active" : ""}
+                  onClick={() => {
+                    onChangeIsRatio(r);
+                    if (activeCode.trim()) onRunManualCode(activeCode, "is", r);
+                  }}
+                >
+                  {Math.round(r * 100)}/{Math.round((1 - r) * 100)}
+                </button>
+              ))}
             </div>
+          </div>
 
-            <EquityChart
-              data={selectedRun.equity_curve}
-              initialCapital={m?.initial_capital || strategy.initial_capital}
-            />
-            <DrawdownChart data={selectedRun.drawdown_curve} />
-
-            <div className="stats-grid">
-              <div className="stat-row-card">
-                <span className="text-muted">期末权益</span>
-                <span className="mono">{fmtUsd(m?.final_equity)}</span>
-              </div>
-              <div className="stat-row-card">
-                <span className="text-muted">年化收益 (CAGR)</span>
-                <span className="mono">{fmtSignedPct(m?.cagr_pct)}</span>
-              </div>
-              <div className="stat-row-card">
-                <span className="text-muted">买入持有基准</span>
-                <span className="mono text-blue">{fmtSignedPct(m?.benchmark_return_pct)}</span>
-              </div>
-              <div className="stat-row-card">
-                <span className="text-muted">Calmar 比率</span>
-                <span className="mono">{m?.calmar_ratio?.toFixed(2) ?? "—"}</span>
-              </div>
-              <div className="stat-row-card">
-                <span className="text-muted">平均盈利单</span>
-                <span className="mono text-emerald">{fmtUsd(m?.avg_win)}</span>
-              </div>
-              <div className="stat-row-card">
-                <span className="text-muted">平均亏损单</span>
-                <span className="mono text-crimson">{fmtUsd(m?.avg_loss)}</span>
-              </div>
-              <div className="stat-row-card">
-                <span className="text-muted">回测 K 线数</span>
-                <span className="mono">{m?.bars_count?.toLocaleString() ?? "—"}</span>
-              </div>
-              <div className="stat-row-card">
-                <span className="text-muted">测试区间</span>
-                <span className="mono" style={{ fontSize: 11.5 }}>
-                  {m?.start_date?.slice(0, 10)} → {m?.end_date?.slice(0, 10)}
+          <div className="sd-topbar-right">
+            {m && selectedRun?.status === "success" && (
+              <div className="sd-live-ticker mono">
+                <span>
+                  SR <strong>{(m.sharpe_ratio ?? 0).toFixed(2)}</strong>
                 </span>
-              </div>
-            </div>
-
-            {selectedRun.monthly_returns.length > 0 && (
-              <div className="monthly-strip">
-                <div className="chart-title">月度收益率分布 (Monthly Returns)</div>
-                <div className="monthly-grid">
-                  {selectedRun.monthly_returns.map((mr) => (
-                    <div
-                      key={mr.month}
-                      className={`month-cell ${mr.return_pct >= 0 ? "pos" : "neg"}`}
-                    >
-                      <span className="month-label mono">{mr.month}</span>
-                      <span className="month-val mono">
-                        {mr.return_pct >= 0 ? "+" : ""}
-                        {mr.return_pct.toFixed(1)}%
-                      </span>
-                    </div>
-                  ))}
-                </div>
+                <span>
+                  DD <strong className="text-crimson">{(m.max_drawdown_pct ?? 0).toFixed(1)}%</strong>
+                </span>
+                <span>
+                  TRADES <strong>{m.total_trades ?? 0}</strong>
+                </span>
               </div>
             )}
-          </>
-        )}
 
-        {tab === "code" && (
-          <div className="code-panel">
-            <div className="code-toolbar">
-              <div style={{ fontSize: 12.5, color: "var(--text-secondary)" }}>
-                基于 <strong style={{ color: "var(--text-primary)" }}>Backtrader</strong> 引擎 · 需定义{" "}
-                <code className="mono">class UserStrategy(bt.Strategy)</code>
-              </div>
+            <button
+              type="button"
+              className="btn-oos"
+              style={{ padding: "5px 11px", fontSize: 12 }}
+              disabled={runningManual || !activeCode.trim()}
+              onClick={() => onRunManualCode(activeCode, "oos", isRatio)}
+            >
+              <Play size={12} /> {runningManual ? "运行中..." : latestOOSRun ? "重跑 OOS" : "盲测 OOS"}
+            </button>
+
+            <button
+              type="button"
+              className="btn-full"
+              style={{ padding: "5px 11px", fontSize: 12 }}
+              disabled={runningManual || !activeCode.trim()}
+              onClick={() => onRunManualCode(activeCode, "full", isRatio)}
+            >
+              <Play size={12} /> 全样本
+            </button>
+
+            {!copilotOpen && (
               <button
                 type="button"
-                id="manual-run-btn"
-                className="btn-primary"
-                disabled={runningManual || !codeDraft.trim()}
-                onClick={() => onRunManualCode(codeDraft)}
+                className="btn-secondary"
+                style={{ padding: "5px 10px", fontSize: 12 }}
+                onClick={onToggleCopilot}
               >
-                {runningManual ? <span className="spinner" /> : <Play size={13} />}
-                {runningManual ? "正在运行回测..." : "运行 Backtrader 回测"}
+                <PanelRightOpen size={14} /> AI 副驾驶
               </button>
+            )}
+          </div>
+        </header>
+
+        {/* Scrollable Editorial Body */}
+        <div className="sd-body">
+          {!selectedRun && tab !== "code" ? (
+            <div className="empty-state" style={{ marginTop: 60 }}>
+              <Activity size={32} className="text-muted" />
+              <div style={{ fontSize: 16, fontWeight: 600, color: "var(--text-primary)" }}>
+                尚未运行历史回测
+              </div>
+              <p style={{ maxWidth: 420, fontSize: 13 }}>
+                在右侧 AI 策略副驾驶中描述你的交易思路，或切换到「策略代码」直接编写向量化 / Backtrader 策略并运行。
+              </p>
             </div>
-            <textarea
-              className="code-textarea"
-              value={codeDraft}
-              onChange={(e) => setCodeDraft(e.target.value)}
-              spellCheck={false}
-              placeholder="在此编辑 Backtrader 策略代码，或直接在左侧与 AI Agent 对话生成..."
+          ) : null}
+
+          {selectedRun?.status === "error" && (
+            <div className="error-banner mono">
+              <strong>回测执行报错 (v{selectedRun.version})：</strong>
+              {"\n"}
+              {selectedRun.error_message}
+            </div>
+          )}
+
+          {/* TAB 1: OVERVIEW & VERDICT */}
+          {tab === "overview" && selectedRun && selectedRun.status === "success" && analytics && (
+            <>
+              {/* Compact 3-Step Generalization Comparison Strip */}
+              <div className="sd-gen-strip mono">
+                <div
+                  className={`sd-gen-col ${activeSplitMode === "is" ? "active is" : ""}`}
+                  onClick={() => latestISRun && onSelectRun(latestISRun.id)}
+                >
+                  <div className="sd-gen-head">
+                    <span className="text-emerald">STEP 1 · IS 样本内 ({isPct}%)</span>
+                    <button
+                      type="button"
+                      className="sd-mini-run"
+                      disabled={runningManual || !activeCode.trim()}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onRunManualCode(activeCode, "is", isRatio);
+                      }}
+                    >
+                      重跑
+                    </button>
+                  </div>
+                  {latestISRun ? (
+                    <div className="sd-gen-vals">
+                      <strong
+                        className={
+                          (latestISRun.metrics.total_return_pct ?? 0) >= 0 ? "text-emerald" : "text-crimson"
+                        }
+                      >
+                        {fmtSigned(latestISRun.metrics.total_return_pct, "%")}
+                      </strong>
+                      <span>SR {latestISRun.metrics.sharpe_ratio?.toFixed(2)}</span>
+                      <span className="text-crimson">DD {latestISRun.metrics.max_drawdown_pct?.toFixed(1)}%</span>
+                      <span className="text-muted">
+                        {(latestISRun.metrics.is_start_date || latestISRun.metrics.start_date || "").slice(0, 10)} →{" "}
+                        {(latestISRun.metrics.is_end_date || latestISRun.metrics.end_date || "").slice(0, 10)}
+                      </span>
+                    </div>
+                  ) : (
+                    <div className="sd-gen-empty">尚未运行 IS 样本内回测</div>
+                  )}
+                </div>
+
+                <div
+                  className={`sd-gen-col ${activeSplitMode === "oos" ? "active oos" : ""}`}
+                  onClick={() => latestOOSRun && onSelectRun(latestOOSRun.id)}
+                >
+                  <div className="sd-gen-head">
+                    <span style={{ color: "#c084fc", whiteSpace: "nowrap" }}>
+                      STEP 2 · OOS ({oosPct}%)
+                      {oosStale && (
+                        <em className="text-amber" style={{ fontStyle: "normal", marginLeft: 5 }}>
+                          旧比例
+                        </em>
+                      )}
+                    </span>
+                    <button
+                      type="button"
+                      className="sd-mini-run"
+                      disabled={runningManual || !activeCode.trim()}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onRunManualCode(activeCode, "oos", isRatio);
+                      }}
+                    >
+                      {latestOOSRun ? "重跑" : "运行"}
+                    </button>
+                  </div>
+                  {latestOOSRun ? (
+                    <div className="sd-gen-vals">
+                      <strong
+                        className={
+                          (latestOOSRun.metrics.total_return_pct ?? 0) >= 0 ? "text-emerald" : "text-crimson"
+                        }
+                      >
+                        {fmtSigned(latestOOSRun.metrics.total_return_pct, "%")}
+                      </strong>
+                      <span>SR {latestOOSRun.metrics.sharpe_ratio?.toFixed(2)}</span>
+                      <span className="text-crimson">DD {latestOOSRun.metrics.max_drawdown_pct?.toFixed(1)}%</span>
+                      <span className="text-muted">
+                        {(latestOOSRun.metrics.start_date || "").slice(0, 10)} →{" "}
+                        {(latestOOSRun.metrics.end_date || "").slice(0, 10)}
+                      </span>
+                    </div>
+                  ) : (
+                    <div className="sd-gen-empty">点击「运行」验证后 {oosPct}% 保留样本泛化力</div>
+                  )}
+                </div>
+
+                <div
+                  className={`sd-gen-col ${activeSplitMode === "full" ? "active full" : ""}`}
+                  onClick={() => latestFullRun && onSelectRun(latestFullRun.id)}
+                >
+                  <div className="sd-gen-head">
+                    <span style={{ color: "#38bdf8" }}>STEP 3 · FULL 全样本 (100%)</span>
+                    <button
+                      type="button"
+                      className="sd-mini-run"
+                      disabled={runningManual || !activeCode.trim()}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onRunManualCode(activeCode, "full", isRatio);
+                      }}
+                    >
+                      {latestFullRun ? "重跑" : "运行"}
+                    </button>
+                  </div>
+                  {latestFullRun ? (
+                    <div className="sd-gen-vals">
+                      <strong
+                        className={
+                          (latestFullRun.metrics.total_return_pct ?? 0) >= 0 ? "text-emerald" : "text-crimson"
+                        }
+                      >
+                        {fmtSigned(latestFullRun.metrics.total_return_pct, "%")}
+                      </strong>
+                      <span>SR {latestFullRun.metrics.sharpe_ratio?.toFixed(2)}</span>
+                      <span className="text-crimson">DD {latestFullRun.metrics.max_drawdown_pct?.toFixed(1)}%</span>
+                      <span className="text-muted">
+                        {(latestFullRun.metrics.start_date || "").slice(0, 10)} →{" "}
+                        {(latestFullRun.metrics.end_date || "").slice(0, 10)}
+                      </span>
+                    </div>
+                  ) : (
+                    <div className="sd-gen-empty">全周期 100% 数据完整净值复盘</div>
+                  )}
+                </div>
+              </div>
+
+              {/* Caliber-Inspired Statistical Verdict Hero Card */}
+              <div className={`cal-verdict-hero ${analytics.verdictLevel}`}>
+                <div className="cal-hero-top-meta mono">
+                  <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
+                    <span className={`oos-mode-pill ${activeSplitMode}`}>
+                      {activeSplitMode === "oos"
+                        ? "OOS 样本外盲测"
+                        : activeSplitMode === "is"
+                        ? "IS 样本内研发"
+                        : "FULL 全样本"}
+                    </span>
+                    TRACK RECORD · {strategy.symbol} ({strategy.timeframe})
+                  </span>
+                  <span>
+                    {analytics.tradeCount} 笔成交 · {m?.start_date?.slice(0, 16)} → {m?.end_date?.slice(0, 16)}
+                  </span>
+                </div>
+
+                <div className="cal-hero-grid">
+                  <div className="cal-hero-left">
+                    <div className="cal-eyebrow">NET RESULT</div>
+                    <div
+                      className={`cal-net-big mono ${
+                        (m?.total_return_pct ?? 0) >= 0 ? "text-emerald" : "text-crimson"
+                      }`}
+                    >
+                      {fmtSigned(m?.total_return_pct, "%")}
+                    </div>
+                    <div className="cal-net-sub mono">
+                      净盈亏 {fmtUsd(m?.net_pnl)} · 初始 {fmtUsd(strategy.initial_capital)}
+                    </div>
+
+                    <div className="cal-kv-list mono">
+                      <div className="cal-kv">
+                        <span>单笔期望 (Expectancy)</span>
+                        <strong className={(m?.expectancy ?? 0) >= 0 ? "text-emerald" : "text-crimson"}>
+                          {fmtUsd(m?.expectancy)}
+                        </strong>
+                      </div>
+                      <div className="cal-kv">
+                        <span>
+                          胜率 <em className="text-muted">(平衡 {analytics.breakevenWinRatePct.toFixed(1)}%)</em>
+                        </span>
+                        <strong>{(m?.win_rate_pct ?? 0).toFixed(1)}%</strong>
+                      </div>
+                      <div className="cal-kv">
+                        <span>盈亏比 (Payoff)</span>
+                        <strong>{analytics.payoffRatio.toFixed(2)}×</strong>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="cal-hero-gauge">
+                    <svg viewBox="0 0 124 124" width="122" height="122">
+                      <circle
+                        cx="62"
+                        cy="62"
+                        r={ringRadius}
+                        fill="none"
+                        stroke="rgba(255,255,255,0.08)"
+                        strokeWidth="6.5"
+                      />
+                      <circle
+                        cx="62"
+                        cy="62"
+                        r={ringRadius}
+                        fill="none"
+                        stroke={
+                          analytics.verdictLevel === "proven"
+                            ? "#10b981"
+                            : analytics.verdictLevel === "promising"
+                            ? "#f59e0b"
+                            : "#ef4444"
+                        }
+                        strokeWidth="6.5"
+                        strokeLinecap="round"
+                        strokeDasharray={ringCirc}
+                        strokeDashoffset={ringOffset}
+                        transform="rotate(-90 62 62)"
+                      />
+                      <text
+                        x="62"
+                        y="56"
+                        textAnchor="middle"
+                        fill="#f2f4f7"
+                        fontSize="20"
+                        fontWeight="700"
+                        fontFamily="JetBrains Mono, monospace"
+                      >
+                        {analytics.tradesNeeded}
+                      </text>
+                      <text x="62" y="71" textAnchor="middle" fill="#687385" fontSize="8.5">
+                        达标门槛
+                      </text>
+                      <text
+                        x="62"
+                        y="85"
+                        textAnchor="middle"
+                        fill="#9ba4b4"
+                        fontSize="9.5"
+                        fontFamily="JetBrains Mono, monospace"
+                      >
+                        当前 {analytics.tradeCount} 笔
+                      </text>
+                    </svg>
+                    <div
+                      className="mono"
+                      style={{
+                        fontSize: 11,
+                        color:
+                          analytics.verdictLevel === "proven" ? "var(--emerald)" : "var(--text-muted)",
+                      }}
+                    >
+                      {analytics.tradeCount >= analytics.tradesNeeded
+                        ? `超出门槛 +${analytics.tradeCount - analytics.tradesNeeded} 笔`
+                        : `t-stat ${analytics.tStat.toFixed(2)}`}
+                    </div>
+                  </div>
+
+                  <div className="cal-hero-verdict">
+                    <div className="cal-eyebrow">VERDICT · 统计裁决</div>
+                    <h3 className={`cal-verdict-title ${analytics.verdictLevel}`}>
+                      {analytics.verdictTitle}
+                    </h3>
+                    <p className="cal-verdict-desc">{analytics.verdictSummary}</p>
+
+                    <div className="cal-next-action">
+                      <div className="cal-next-label">NEXT ACTION</div>
+                      <p>{analytics.nextAction}</p>
+                      <div style={{ display: "flex", gap: 8, marginTop: 8 }}>
+                        <button
+                          type="button"
+                          className="btn-secondary"
+                          style={{ padding: "5px 11px", fontSize: 12 }}
+                          onClick={() => setTab("matrix")}
+                        >
+                          查看 15 项统计矩阵 <ArrowRight size={13} />
+                        </button>
+                        <button
+                          type="button"
+                          className="btn-ghost"
+                          style={{ padding: "5px 10px", fontSize: 12 }}
+                          onClick={() => setTab("trades")}
+                        >
+                          逐笔成交 ({selectedRun.trades.length})
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                {/* TradingView-Grade Equity & Drawdown Chart */}
+                <EdgeEquityChart
+                  run={selectedRun}
+                  analytics={analytics}
+                  initialCapital={strategy.initial_capital}
+                />
+              </div>
+
+              {/* Below-the-fold Quick Statistical Matrix Preview on Overview too */}
+              <div className="sd-section-head">
+                <span className="sd-section-title">核心统计矩阵 (15 项指标)</span>
+                <span className="mono text-muted" style={{ fontSize: 11 }}>
+                  含实时滚动曲线与逐笔盈亏分布
+                </span>
+              </div>
+              {renderMatrix(m, analytics, selectedRun)}
+            </>
+          )}
+
+          {/* TAB 2: FULL STATISTICAL MATRIX + MONTHLY */}
+          {tab === "matrix" && selectedRun && selectedRun.status === "success" && analytics && (
+            <>
+              <div className="sd-section-head">
+                <span className="sd-section-title">完整统计矩阵 (Statistical Matrix)</span>
+                <span className="mono text-muted" style={{ fontSize: 11.5 }}>
+                  v{selectedRun.version} · {activeSplitMode.toUpperCase()} · {m?.bars_count?.toLocaleString()} bars
+                </span>
+              </div>
+              {renderMatrix(m, analytics, selectedRun)}
+            </>
+          )}
+
+          {/* TAB 3: TRADES */}
+          {tab === "trades" && selectedRun && (
+            <div className="data-table-wrap">
+              {selectedRun.trades.length === 0 ? (
+                <div className="empty-state" style={{ padding: 48 }}>
+                  本次回测未产生已平仓交易记录。
+                </div>
+              ) : (
+                <table className="data-table">
+                  <thead>
+                    <tr>
+                      <th>#</th>
+                      <th>方向</th>
+                      <th>开仓时间</th>
+                      <th>平仓时间</th>
+                      <th>开仓价</th>
+                      <th>平仓价</th>
+                      <th>数量</th>
+                      <th>手续费</th>
+                      <th>净盈亏</th>
+                      <th>持仓K线</th>
+                    </tr>
+                  </thead>
+                  <tbody className="mono">
+                    {selectedRun.trades.map((t, idx) => (
+                      <tr key={idx}>
+                        <td className="text-muted">{idx + 1}</td>
+                        <td>
+                          <span
+                            className={`badge ${
+                              t.side === "LONG" ? "badge-futures" : "badge-crypto"
+                            }`}
+                          >
+                            {t.side}
+                          </span>
+                        </td>
+                        <td>{t.entry_time.slice(0, 16)}</td>
+                        <td>{t.exit_time.slice(0, 16)}</td>
+                        <td>{t.entry_price.toFixed(2)}</td>
+                        <td>{t.exit_price.toFixed(2)}</td>
+                        <td>{t.qty}</td>
+                        <td className="text-muted">${t.commission.toFixed(2)}</td>
+                        <td className={t.net_pnl >= 0 ? "text-emerald" : "text-crimson"}>
+                          {t.net_pnl >= 0 ? "+" : "-"}${Math.abs(t.net_pnl).toFixed(2)}
+                        </td>
+                        <td className="text-muted">{t.bars_held}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </div>
+          )}
+
+          {/* TAB 4: CODE */}
+          {tab === "code" && (
+            <div className="code-panel">
+              <div className="code-toolbar">
+                <div style={{ fontSize: 12.5, color: "var(--text-secondary)" }}>
+                  支持 <span className="mono text-emerald">generate_signals(df)</span> 向量化百倍引擎与{" "}
+                  <span className="mono">bt.Strategy</span>
+                </div>
+                <div style={{ display: "flex", gap: 8 }}>
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    onClick={() => setEditableCode(selectedRun?.code || strategy.current_code || "")}
+                  >
+                    <RotateCcw size={13} /> 重置
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-primary"
+                    disabled={runningManual}
+                    onClick={() => onRunManualCode(editableCode, "is", isRatio)}
+                  >
+                    <Play size={13} /> {runningManual ? "回测中..." : `Step 1 (IS ${isPct}%)`}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-oos"
+                    disabled={runningManual}
+                    onClick={() => onRunManualCode(editableCode, "oos", isRatio)}
+                  >
+                    <Play size={13} /> Step 2 (OOS {oosPct}%)
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-full"
+                    disabled={runningManual}
+                    onClick={() => onRunManualCode(editableCode, "full", isRatio)}
+                  >
+                    <Play size={13} /> Step 3 (全样本)
+                  </button>
+                </div>
+              </div>
+              <textarea
+                className="code-textarea"
+                value={editableCode}
+                onChange={(e) => setEditableCode(e.target.value)}
+                spellCheck={false}
+              />
+            </div>
+          )}
+
+          {/* TAB 5: HISTORY */}
+          {tab === "history" && (
+            <div className="history-list">
+              {runs.map((r) => (
+                <div
+                  key={r.id}
+                  className={`history-card ${selectedRun?.id === r.id ? "selected" : ""}`}
+                  onClick={() => {
+                    onSelectRun(r.id);
+                    setTab("overview");
+                  }}
+                >
+                  <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                    <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                      <span className="badge badge-neutral mono">v{r.version}</span>
+                      <span className={`oos-mode-pill ${r.metrics?.split_mode || "is"} mono`}>
+                        {r.metrics?.split_mode === "oos"
+                          ? "OOS"
+                          : r.metrics?.split_mode === "full"
+                          ? "FULL"
+                          : "IS"}
+                      </span>
+                      <span style={{ fontSize: 13, fontWeight: 500 }}>
+                        {r.notes || "策略回测版本"}
+                      </span>
+                    </div>
+                    <span className="mono text-muted" style={{ fontSize: 11.5 }}>
+                      {r.created_at.replace("T", " ").slice(0, 19)}
+                    </span>
+                  </div>
+
+                  {r.status === "success" ? (
+                    <div className="msg-run-stats mono">
+                      <span
+                        className={
+                          (r.metrics.total_return_pct ?? 0) >= 0 ? "text-emerald" : "text-crimson"
+                        }
+                        style={{ fontWeight: 600 }}
+                      >
+                        {fmtSigned(r.metrics.total_return_pct, "%")}
+                      </span>
+                      <span>SR {r.metrics.sharpe_ratio?.toFixed(2)}</span>
+                      <span className="text-crimson">DD {r.metrics.max_drawdown_pct?.toFixed(1)}%</span>
+                      <span className="text-muted">{r.metrics.total_trades} 笔</span>
+                    </div>
+                  ) : (
+                    <span className="text-crimson" style={{ fontSize: 12 }}>
+                      运行报错
+                    </span>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </section>
+    </div>
+  );
+}
+
+function renderMatrix(
+  m: BacktestRun["metrics"] | undefined,
+  analytics: ReturnType<typeof computeQuantAnalytics>,
+  selectedRun: BacktestRun
+) {
+  return (
+    <>
+      <div className="cal-matrix">
+        <div className="cal-cell">
+          <div className="cal-cell-head">NET RETURN</div>
+          <div className="cal-cell-mid">
+            <span
+              className={`cal-cell-val mono ${
+                (m?.total_return_pct ?? 0) >= 0 ? "text-emerald" : "text-crimson"
+              }`}
+            >
+              {fmtSigned(m?.total_return_pct, "%")}
+            </span>
+            <CellSparkline
+              values={analytics.equitySpark}
+              color={(m?.total_return_pct ?? 0) >= 0 ? "#10b981" : "#ef4444"}
             />
           </div>
-        )}
+          <div className="cal-cell-sub">期末 {fmtUsd(m?.final_equity)}</div>
+        </div>
 
-        {tab === "trades" && selectedRun && (
-          <div className="data-table-wrap">
-            <table className="data-table">
-              <thead>
-                <tr>
-                  <th>#</th>
-                  <th>方向</th>
-                  <th>开仓时间</th>
-                  <th>平仓时间</th>
-                  <th>数量</th>
-                  <th>开仓价</th>
-                  <th>平仓价</th>
-                  <th>手续费</th>
-                  <th>净盈亏 (USD)</th>
-                  <th>持仓 K 线</th>
-                </tr>
-              </thead>
-              <tbody>
-                {selectedRun.trades.map((t, idx) => (
-                  <tr key={idx}>
-                    <td className="mono text-muted">{idx + 1}</td>
-                    <td>
-                      <span
-                        className={`badge mono ${
-                          t.side === "LONG" ? "badge-crypto" : "badge-futures"
-                        }`}
-                      >
-                        {t.side}
-                      </span>
-                    </td>
-                    <td className="mono">{t.entry_time}</td>
-                    <td className="mono">{t.exit_time}</td>
-                    <td className="mono">{t.qty}</td>
-                    <td className="mono">{t.entry_price.toLocaleString()}</td>
-                    <td className="mono">{t.exit_price.toLocaleString()}</td>
-                    <td className="mono text-muted">${t.commission.toFixed(2)}</td>
-                    <td
-                      className={`mono ${
-                        t.net_pnl >= 0 ? "text-emerald" : "text-crimson"
-                      }`}
-                    >
-                      {t.net_pnl >= 0 ? "+" : ""}
-                      {fmtUsd(t.net_pnl)}
-                    </td>
-                    <td className="mono text-muted">{t.bars_held}</td>
-                  </tr>
-                ))}
-                {selectedRun.trades.length === 0 && (
-                  <tr>
-                    <td colSpan={10} style={{ textAlign: "center", padding: 32, color: "var(--text-muted)" }}>
-                      本次回测未产生已平仓交易记录
-                    </td>
-                  </tr>
-                )}
-              </tbody>
-            </table>
+        <div className="cal-cell">
+          <div className="cal-cell-head">CAGR 年化收益</div>
+          <div className="cal-cell-mid">
+            <span
+              className={`cal-cell-val mono ${
+                (m?.cagr_pct ?? 0) >= 0 ? "text-emerald" : "text-crimson"
+              }`}
+            >
+              {fmtSigned(m?.cagr_pct, "%")}
+            </span>
+            <CellSparkline values={analytics.equitySpark} color="#94a3b8" />
           </div>
-        )}
+          <div className="cal-cell-sub">基准 {fmtSigned(m?.benchmark_return_pct, "%")}</div>
+        </div>
 
-        {tab === "history" && (
-          <div className="data-table-wrap">
-            <table className="data-table">
-              <thead>
-                <tr>
-                  <th>版本</th>
-                  <th>状态</th>
-                  <th>说明</th>
-                  <th>总收益率</th>
-                  <th>Sharpe</th>
-                  <th>最大回撤</th>
-                  <th>交易数</th>
-                  <th>时间</th>
-                </tr>
-              </thead>
-              <tbody>
-                {runs.map((r) => (
-                  <tr
-                    key={r.id}
-                    style={{
-                      cursor: "pointer",
-                      background:
-                        selectedRun?.id === r.id ? "rgba(16,185,129,0.08)" : undefined,
-                    }}
-                    onClick={() => {
-                      onSelectRun(r.id);
-                      setTab("performance");
-                    }}
-                  >
-                    <td className="mono">v{r.version}</td>
-                    <td>
-                      <span
-                        className={`badge ${
-                          r.status === "success" ? "badge-crypto" : "badge-futures"
-                        }`}
-                      >
-                        {r.status === "success" ? "成功" : "报错"}
-                      </span>
-                    </td>
-                    <td style={{ maxWidth: 220, overflow: "hidden", textOverflow: "ellipsis" }}>
-                      {r.notes || "—"}
-                    </td>
-                    <td
-                      className={`mono ${
-                        (r.metrics?.total_return_pct ?? 0) >= 0
-                          ? "text-emerald"
-                          : "text-crimson"
-                      }`}
-                    >
-                      {fmtSignedPct(r.metrics?.total_return_pct)}
-                    </td>
-                    <td className="mono">{r.metrics?.sharpe_ratio?.toFixed(2) ?? "—"}</td>
-                    <td className="mono text-crimson">
-                      {r.metrics?.max_drawdown_pct !== undefined
-                        ? `${r.metrics.max_drawdown_pct.toFixed(2)}%`
-                        : "—"}
-                    </td>
-                    <td className="mono">{r.metrics?.total_trades ?? "—"}</td>
-                    <td className="mono text-muted">{r.created_at.slice(0, 19).replace("T", " ")}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+        <div className="cal-cell">
+          <div className="cal-cell-head">SHARPE</div>
+          <div className="cal-cell-mid">
+            <span className="cal-cell-val mono">{(m?.sharpe_ratio ?? 0).toFixed(2)}</span>
+            <CellSparkline values={analytics.rollingExpSpark} color="#10b981" />
           </div>
-        )}
+          <div className="cal-cell-sub">风险调整后年化收益</div>
+        </div>
+
+        <div className="cal-cell">
+          <div className="cal-cell-head">SORTINO</div>
+          <div className="cal-cell-mid">
+            <span className="cal-cell-val mono">{(m?.sortino_ratio ?? 0).toFixed(2)}</span>
+            <CellSparkline values={analytics.rollingExpSpark} color="#34d399" />
+          </div>
+          <div className="cal-cell-sub">仅惩罚下行波动</div>
+        </div>
+
+        <div className="cal-cell">
+          <div className="cal-cell-head">PROFIT FACTOR</div>
+          <div className="cal-cell-mid">
+            <span className="cal-cell-val mono">{(m?.profit_factor ?? 0).toFixed(2)}</span>
+            <CellSparkline values={analytics.rollingPfSpark} color="#10b981" />
+          </div>
+          <div className="cal-cell-sub">总盈利 ÷ 总亏损</div>
+        </div>
+
+        <div className="cal-cell">
+          <div className="cal-cell-head">MAX DRAWDOWN</div>
+          <div className="cal-cell-mid">
+            <span className="cal-cell-val mono text-crimson">
+              {(m?.max_drawdown_pct ?? 0).toFixed(2)}%
+            </span>
+            <CellSparkline values={analytics.drawdownSpark} color="#ef4444" area />
+          </div>
+          <div className="cal-cell-sub">峰值最大回落 {fmtUsd(m?.max_drawdown_abs)}</div>
+        </div>
+
+        <div className="cal-cell">
+          <div className="cal-cell-head">TIME UNDER WATER</div>
+          <div className="cal-cell-mid">
+            <span className="cal-cell-val mono text-crimson">
+              {analytics.timeUnderWaterPct.toFixed(1)}%
+            </span>
+            <CellSparkline values={analytics.drawdownSpark} color="#f87171" />
+          </div>
+          <div className="cal-cell-sub">处于历史高点下方占比</div>
+        </div>
+
+        <div className="cal-cell">
+          <div className="cal-cell-head">WIN RATE</div>
+          <div className="cal-cell-mid">
+            <span className="cal-cell-val mono">{(m?.win_rate_pct ?? 0).toFixed(1)}%</span>
+            <CellSparkline values={analytics.rollingWinSpark} color="#10b981" />
+          </div>
+          <div className="cal-cell-sub">
+            多 {m?.long_trades ?? 0} / 空 {m?.short_trades ?? 0}
+          </div>
+        </div>
+
+        <div className="cal-cell">
+          <div className="cal-cell-head">EXPECTANCY</div>
+          <div className="cal-cell-mid">
+            <span
+              className={`cal-cell-val mono ${
+                (m?.expectancy ?? 0) >= 0 ? "text-emerald" : "text-crimson"
+              }`}
+            >
+              {fmtUsd(m?.expectancy)}
+            </span>
+            <CellSparkline values={analytics.rollingExpSpark} color="#10b981" />
+          </div>
+          <div className="cal-cell-sub">单笔平均净期望</div>
+        </div>
+
+        <div className="cal-cell">
+          <div className="cal-cell-head">PAYOFF RATIO</div>
+          <div className="cal-cell-mid">
+            <span className="cal-cell-val mono">{analytics.payoffRatio.toFixed(2)}×</span>
+            <CellBarChart values={analytics.tradePnlBars} />
+          </div>
+          <div className="cal-cell-sub">
+            均盈 {fmtUsd(m?.avg_win)} / 均亏 {fmtUsd(m?.avg_loss)}
+          </div>
+        </div>
+
+        <div className="cal-cell">
+          <div className="cal-cell-head">MAX LOSS STREAK</div>
+          <div className="cal-cell-mid">
+            <span className="cal-cell-val mono text-amber">{analytics.maxLossStreak} 连亏</span>
+            <CellBarChart values={analytics.tradePnlBars} />
+          </div>
+          <div className="cal-cell-sub">历史最长连续亏损笔数</div>
+        </div>
+
+        <div className="cal-cell">
+          <div className="cal-cell-head">CALMAR</div>
+          <div className="cal-cell-mid">
+            <span className="cal-cell-val mono">{(m?.calmar_ratio ?? 0).toFixed(2)}</span>
+            <CellSparkline values={analytics.drawdownSpark} color="#f59e0b" />
+          </div>
+          <div className="cal-cell-sub">CAGR ÷ 最大回撤</div>
+        </div>
+
+        <div className="cal-cell">
+          <div className="cal-cell-head">EDGE CONCENTRATION</div>
+          <div className="cal-cell-mid">
+            <span
+              className={`cal-cell-val mono ${
+                analytics.edgeConcentrationPct > 60 ? "text-amber" : ""
+              }`}
+            >
+              {analytics.edgeConcentrationPct.toFixed(1)}%
+            </span>
+            <CellBarChart values={analytics.tradePnlBars} />
+          </div>
+          <div className="cal-cell-sub">前 5 笔大赚占总盈利比</div>
+        </div>
+
+        <div className="cal-cell">
+          <div className="cal-cell-head">RECOVERY FACTOR</div>
+          <div className="cal-cell-mid">
+            <span className="cal-cell-val mono">{analytics.recoveryFactor.toFixed(2)}</span>
+            <CellSparkline values={analytics.equitySpark} color="#10b981" />
+          </div>
+          <div className="cal-cell-sub">总收益 ÷ 最大回撤</div>
+        </div>
+
+        <div className="cal-cell">
+          <div className="cal-cell-head">SAMPLE &amp; HOLD</div>
+          <div className="cal-cell-mid">
+            <span className="cal-cell-val mono">{m?.total_trades ?? 0} 笔</span>
+            <span className="mono text-muted" style={{ fontSize: 11 }}>
+              {m?.bars_count?.toLocaleString()} bars
+            </span>
+          </div>
+          <div className="cal-cell-sub">平均持仓 {m?.avg_bars_held ?? 0} 根 K 线</div>
+        </div>
       </div>
-    </section>
+
+      {selectedRun.monthly_returns && selectedRun.monthly_returns.length > 0 && (
+        <div className="monthly-strip">
+          <div className="chart-title">月度收益率分布 (Monthly Returns)</div>
+          <div className="monthly-grid">
+            {selectedRun.monthly_returns.map((mr) => (
+              <div
+                key={mr.month}
+                className={`month-cell mono ${mr.return_pct >= 0 ? "pos" : "neg"}`}
+              >
+                <span className="month-label">{mr.month}</span>
+                <span className="month-val">
+                  {mr.return_pct >= 0 ? "+" : ""}
+                  {mr.return_pct.toFixed(2)}%
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+    </>
   );
 }

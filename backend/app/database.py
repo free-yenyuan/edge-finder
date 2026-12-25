@@ -149,7 +149,7 @@ def list_strategies() -> list[dict[str, Any]]:
             item = dict(r)
             latest = conn.execute(
                 """
-                SELECT id, version, status, metrics_json, created_at
+                SELECT id, version, status, metrics_json, equity_curve_json, created_at
                 FROM backtest_runs
                 WHERE strategy_id = ?
                 ORDER BY version DESC LIMIT 1
@@ -157,11 +157,23 @@ def list_strategies() -> list[dict[str, Any]]:
                 (item["id"],),
             ).fetchone()
             if latest:
+                sparkline: list[float] = []
+                try:
+                    curve = json.loads(latest["equity_curve_json"] or "[]")
+                    if curve:
+                        step = max(1, len(curve) // 36)
+                        sampled = curve[::step]
+                        if sampled[-1] != curve[-1]:
+                            sampled.append(curve[-1])
+                        sparkline = [float(p["equity"]) for p in sampled if "equity" in p]
+                except Exception:
+                    sparkline = []
                 item["latest_run"] = {
                     "id": latest["id"],
                     "version": latest["version"],
                     "status": latest["status"],
                     "metrics": json.loads(latest["metrics_json"]),
+                    "sparkline": sparkline,
                     "created_at": latest["created_at"],
                 }
             else:

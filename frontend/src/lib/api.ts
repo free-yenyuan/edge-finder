@@ -25,6 +25,15 @@ export interface BacktestMetrics {
   start_date: string;
   end_date: string;
   engine?: string;
+  split_mode?: "is" | "oos" | "full";
+  is_ratio?: number;
+  split_date?: string;
+  is_start_date?: string;
+  is_end_date?: string;
+  oos_start_date?: string;
+  oos_end_date?: string;
+  is_bars?: number;
+  oos_bars?: number;
 }
 
 export interface EquityPoint {
@@ -93,6 +102,7 @@ export interface Strategy {
     version: number;
     status: string;
     metrics: Partial<BacktestMetrics>;
+    sparkline?: number[];
     created_at: string;
   } | null;
 }
@@ -113,6 +123,12 @@ export interface StrategyDetailResponse {
   runs: BacktestRun[];
 }
 
+export interface GapInfo {
+  start: string;
+  end: string;
+  duration: string;
+}
+
 export interface DatasetInfo {
   filename: string;
   symbol: string;
@@ -123,6 +139,11 @@ export interface DatasetInfo {
   start: string;
   end: string;
   size_kb: number;
+  gap_count?: number;
+  missing_bars?: number;
+  largest_gap?: string;
+  completeness_pct?: number;
+  top_gaps?: GapInfo[];
 }
 
 export interface LLMSettings {
@@ -131,6 +152,16 @@ export interface LLMSettings {
   temperature: number;
   has_api_key: boolean;
   api_key_masked?: string;
+}
+
+export interface McpInfo {
+  available: boolean;
+  server_name: string;
+  tool_count: number;
+  tools: Array<{ name: string; description: string }>;
+  stdio_config: Record<string, unknown>;
+  http_command: string;
+  sse_command: string;
 }
 
 export interface CompareItem {
@@ -181,7 +212,13 @@ export const api = {
     }),
   deleteStrategy: (id: string) =>
     request<{ status: string }>(`/api/strategies/${id}`, { method: "DELETE" }),
-  chatWithAgent: (id: string, message: string, autoBacktest = true) =>
+  chatWithAgent: (
+    id: string,
+    message: string,
+    autoBacktest = true,
+    splitMode: "is" | "oos" | "full" = "is",
+    isRatio = 0.7
+  ) =>
     request<{
       user_message: ChatMessage;
       assistant_message: ChatMessage;
@@ -189,12 +226,28 @@ export const api = {
       demo_mode: boolean;
     }>(`/api/strategies/${id}/chat`, {
       method: "POST",
-      body: JSON.stringify({ message, auto_backtest: autoBacktest }),
+      body: JSON.stringify({
+        message,
+        auto_backtest: autoBacktest,
+        split_mode: splitMode,
+        is_ratio: isRatio,
+      }),
     }),
-  runBacktest: (id: string, code: string, notes = "手动运行回测") =>
+  runBacktest: (
+    id: string,
+    code: string,
+    notes = "Manual run",
+    splitMode: "is" | "oos" | "full" = "is",
+    isRatio = 0.7
+  ) =>
     request<BacktestRun>(`/api/strategies/${id}/backtest`, {
       method: "POST",
-      body: JSON.stringify({ code, notes }),
+      body: JSON.stringify({
+        code,
+        notes,
+        split_mode: splitMode,
+        is_ratio: isRatio,
+      }),
     }),
   compareStrategies: () => request<CompareItem[]>("/api/strategies/compare"),
   getInstruments: () =>
@@ -225,7 +278,17 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ symbol, timeframe, limit }),
     }),
+  deleteDataset: (filename: string) =>
+    request<{ status: string; deleted: string }>(`/api/data/${encodeURIComponent(filename)}`, {
+      method: "DELETE",
+    }),
   getLLMSettings: () => request<LLMSettings>("/api/settings/llm"),
+  getMcpInfo: () => request<McpInfo>("/api/mcp/info"),
+  fetchLLMModels: (payload?: { base_url?: string; api_key?: string | null }) =>
+    request<{ models: string[]; count: number }>("/api/settings/llm/models", {
+      method: "POST",
+      body: JSON.stringify(payload || {}),
+    }),
   updateLLMSettings: (payload: {
     api_key?: string | null;
     base_url: string;

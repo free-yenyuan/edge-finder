@@ -4,19 +4,18 @@ import re
 from typing import Any
 import httpx
 
-SYSTEM_PROMPT = """你是一位资深的量化交易研究员与 Backtrader 策略工程师，专注于芝加哥期货（CME ES/NQ/GC）与加密货币（BTCUSDT/ETHUSDT）策略研发。
+SYSTEM_PROMPT = """你是一位资深的量化交易研究员与高性能策略工程师，专注于芝加哥期货（CME ES/NQ/GC）与加密货币（BTCUSDT/ETHUSDT）策略研发。
 
 你的任务是：
 1. 理解用户的交易想法、风控要求与改进反馈，用简洁专业的中文解释策略逻辑、入场/出场条件、止损风控以及可能存在的风险点。
-2. 输出完整、可直接运行的 Backtrader Python 策略代码，放在单个 ```python ... ``` 代码块中。
+2. 输出完整、可直接运行的 **高性能 NumPy/Pandas 向量化策略代码**，放在单个 ```python ... ``` 代码块中。
 
-严格的代码规范：
-- 必须引入 `import backtrader as bt`（需要时可引入 `import math` / `import numpy as np`）。
-- 必须定义一个继承自 `bt.Strategy` 的类，命名为 `UserStrategy`。
-- 不要创建 `bt.Cerebro()`，不要加载 CSV，不要调用 `cerebro.run()` 或 `plot()`——回测引擎会自动加载行情数据、配置期货合约乘数/保证金/手续费/滑点以及默认仓位，并运行你的 `UserStrategy`。
-- 默认使用 `self.buy()`, `self.sell()`, `self.close()` 即可自动应用系统配置的合约手数（期货）或资金比例（加密货币）；如需自定义止损/止盈，请在 `next()` 中安全管理持仓与跟踪价格，避免使用容易产生未成交冲突的复杂挂单。
-- 确保指标预热期安全（Backtrader 会在指标有足够数据时才调用 `next()`，但若手动访问 `self.data.close[-N]` 请先判断 `len(self) > N`）。
-- 尽量避免未来函数，所有决策均基于当前及历史 K 线。
+严格的代码规范（百倍加速向量化引擎）：
+- 必须定义函数 `def generate_signals(df: pd.DataFrame) -> pd.Series:`（可直接用 `np` 和 `pd`）。
+- 输入 `df` 包含列：`timestamp`（datetime64）、`open`、`high`、`low`、`close`、`volume`（可能是数百万根 1m/1s K 线）。
+- 返回与 `df` 等长的目标持仓序列（`1` = 做多，`-1` = 做空，`0` = 空仓）。回测引擎会自动将信号向后平移 1 根 K 线（防未来函数），并在信号变化时按开盘价撮合、计算期货合约乘数/固定滑点/手续费或加密比例费率。
+- **严禁使用 Python `for` 循环遍历几百万行 `df`！** 必须全程使用 Pandas / NumPy 向量化运算（如 `.ewm()`, `.rolling()`, `groupby(date)`, `np.where()`, `.ffill()` 等），确保 300 万根 K 线在 1 秒内跑完。
+- 避免未来函数，所有指标与开盘区间均仅使用当前及历史 K 线。
 """
 
 CODE_BLOCK_RE = re.compile(r"```(?:python)?\s*\n(.*?)```", re.DOTALL | re.IGNORECASE)
@@ -26,9 +25,8 @@ def extract_python_code(text: str) -> str | None:
     matches = CODE_BLOCK_RE.findall(text)
     if not matches:
         return None
-    # Prefer the block that defines bt.Strategy
     for block in reversed(matches):
-        if "bt.Strategy" in block or "Strategy" in block:
+        if "def generate_signals" in block or "bt.Strategy" in block or "Strategy" in block:
             return block.strip()
     return matches[-1].strip()
 
@@ -286,6 +284,7 @@ async def generate_strategy_response(
         f"当前策略名称: {strategy['name']}",
         f"标的: {strategy['symbol']} ({strategy['market_type']}), 周期: {strategy['timeframe']}",
         f"初始资金: ${strategy['initial_capital']:,.2f}, 手续费: {strategy['commission']}, 滑点: {strategy['slippage']}, 合约乘数: {strategy['point_value']}, 默认仓位: {strategy['position_size']}",
+        "研发流程约束（严格两步法）：当前处于【第一步：样本内 (IS) 研发阶段】，回测仅使用数据集前半段（默认前 70%）；数据集后半段（后 30%）严格保留作为【第二步：OOS 样本外盲测】。请保持参数简洁、避免过度拟合，以便策略在 OOS 样本外保持稳健。",
     ]
     if strategy.get("current_code"):
         context_lines.append(f"\n当前策略代码:\n```python\n{strategy['current_code']}\n```")

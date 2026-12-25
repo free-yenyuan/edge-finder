@@ -57,12 +57,36 @@ KNOWN_INSTRUMENTS: dict[str, dict[str, Any]] = {
 }
 
 RESAMPLE_MAP = {
+    "1s": "1s",
+    "5s": "5s",
+    "15s": "15s",
+    "30s": "30s",
+    "1m": "1min",
+    "3m": "3min",
+    "5m": "5min",
     "15m": "15min",
     "30m": "30min",
     "1h": "1h",
     "4h": "4h",
     "1d": "1D",
 }
+
+TF_SECONDS = {
+    "1s": 1,
+    "5s": 5,
+    "15s": 15,
+    "30s": 30,
+    "1m": 60,
+    "3m": 180,
+    "5m": 300,
+    "15m": 900,
+    "30m": 1800,
+    "1h": 3600,
+    "4h": 14400,
+    "1d": 86400,
+}
+
+BINANCE_INTERVALS = {"1s", "1m", "3m", "5m", "15m", "30m", "1h", "4h", "1d"}
 
 
 def normalize_ohlcv_df(df: pd.DataFrame) -> pd.DataFrame:
@@ -111,21 +135,36 @@ def normalize_ohlcv_df(df: pd.DataFrame) -> pd.DataFrame:
 def _find_data_file(symbol: str, timeframe: str) -> Path | None:
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     sym = symbol.upper()
-    candidates = [
-        DATA_DIR / f"{sym}_{timeframe}.parquet",
-        DATA_DIR / f"{sym}_{timeframe}.csv",
-        DATA_DIR / f"{sym}.parquet",
-        DATA_DIR / f"{sym}.csv",
-        DATA_DIR / f"{sym}_1h.parquet",
-        DATA_DIR / f"{sym}_1h.csv",
-    ]
-    for path in candidates:
-        if path.exists():
-            return path
-    # Fallback: match any file starting with symbol_
+    # 1. Exact timeframe match (prefer parquet over csv)
+    for ext in (".parquet", ".csv"):
+        exact = DATA_DIR / f"{sym}_{timeframe}{ext}"
+        if exact.exists():
+            return exact
+
+    # 2. Best finer timeframe that can be aggregated up to requested timeframe
+    target_sec = TF_SECONDS.get(timeframe, 3600)
+    finer_candidates: list[tuple[int, int, Path]] = []
     for path in sorted(DATA_DIR.glob(f"{sym}_*")):
-        if path.suffix.lower() in {".csv", ".parquet"}:
-            return path
+        if path.suffix.lower() not in {".csv", ".parquet"}:
+            continue
+        parts = path.stem.split("_")
+        file_tf = parts[1] if len(parts) > 1 else "1h"
+        file_sec = TF_SECONDS.get(file_tf)
+        if file_sec is not None and file_sec < target_sec:
+            # Prefer the coarsest finer timeframe (fastest to resample), then parquet over csv
+            ext_rank = 1 if path.suffix.lower() == ".parquet" else 0
+            finer_candidates.append((file_sec, ext_rank, path))
+
+    if finer_candidates:
+        finer_candidates.sort(key=lambda x: (x[0], x[1]), reverse=True)
+        return finer_candidates[0][2]
+
+    # 3. Generic symbol file without timeframe suffix
+    for ext in (".parquet", ".csv"):
+        generic = DATA_DIR / f"{sym}{ext}"
+        if generic.exists():
+            return generic
+
     return None
 
 
@@ -141,65 +180,230 @@ def load_market_data(
             f"未找到 {symbol} 的本地行情数据。请将 {symbol}_1h.csv 放入 backend/data/ 目录或在界面中上传 CSV/Parquet 文件。"
         )
 
-    if path.suffix.lower() == ".parquet":
-        raw_df = pd.read_parquet(path)
+    stat = path.stat()
+    cache_key = f"{path}|{timeframe}"
+    cached = _DF_CACHE.get(cache_key)
+    if cached and cached[0] == stat.st_mtime_ns and cached[1] == stat.st_size:
+        df = cached[2]
     else:
-        raw_df = pd.read_csv(path)
+        if path.suffix.lower() == ".parquet":
+            raw_df = pd.read_parquet(path)
+        else:
+            raw_df = pd.read_csv(path)
 
-    df = normalize_ohlcv_df(raw_df)
+        df = raw_df if _is_already_normalized(raw_df) else normalize_ohlcv_df(raw_df)
 
-    # Resample if requested timeframe is coarser than the loaded file
-    file_tf = path.stem.split("_")[-1] if "_" in path.stem else "1h"
-    if timeframe in RESAMPLE_MAP and timeframe != file_tf:
-        df = (
-            df.set_index("timestamp")
-            .resample(RESAMPLE_MAP[timeframe])
-            .agg({"open": "first", "high": "max", "low": "min", "close": "last", "volume": "sum"})
-            .dropna(subset=["open", "close"])
-            .reset_index()
-        )
+        # Resample only if requested timeframe is coarser than the loaded file
+        file_tf = path.stem.split("_")[-1] if "_" in path.stem else "1h"
+        if (
+            timeframe in RESAMPLE_MAP
+            and timeframe != file_tf
+            and TF_SECONDS.get(timeframe, 0) > TF_SECONDS.get(file_tf, 0)
+        ):
+            df = (
+                df.set_index("timestamp")
+                .resample(RESAMPLE_MAP[timeframe])
+                .agg({"open": "first", "high": "max", "low": "min", "close": "last", "volume": "sum"})
+                .dropna(subset=["open", "close"])
+                .reset_index()
+            )
 
-    if start_date:
-        df = df[df["timestamp"] >= pd.to_datetime(start_date)]
-    if end_date:
-        df = df[df["timestamp"] <= pd.to_datetime(end_date)]
+        # Keep at most 4 large DataFrames in RAM
+        if len(_DF_CACHE) >= 4:
+            _DF_CACHE.pop(next(iter(_DF_CACHE)))
+        _DF_CACHE[cache_key] = (stat.st_mtime_ns, stat.st_size, df)
+
+    if start_date or end_date:
+        if start_date:
+            df = df[df["timestamp"] >= pd.to_datetime(start_date)]
+        if end_date:
+            df = df[df["timestamp"] <= pd.to_datetime(end_date)]
+        df = df.reset_index(drop=True)
 
     if len(df) < 30:
         raise ValueError(f"筛选后的行情数据仅有 {len(df)} 根 K 线，至少需要 30 根 K 线才能进行回测。")
-    return df.reset_index(drop=True)
+    return df
+
+
+def _format_duration(seconds: float) -> str:
+    sec = int(round(seconds))
+    if sec < 60:
+        return f"{sec}s"
+    if sec < 3600:
+        m, s = divmod(sec, 60)
+        return f"{m}m{s}s" if s else f"{m}m"
+    if sec < 86400:
+        h, rem = divmod(sec, 3600)
+        m = rem // 60
+        return f"{h}h{m}m" if m else f"{h}h"
+    d, rem = divmod(sec, 86400)
+    h = rem // 3600
+    return f"{d}d{h}h" if h else f"{d}d"
+
+
+def _analyze_gaps(ts: pd.Series, timeframe: str, market_type: str) -> dict[str, Any]:
+    if len(ts) < 2:
+        return {
+            "gap_count": 0,
+            "missing_bars": 0,
+            "largest_gap": "",
+            "completeness_pct": 100.0,
+            "top_gaps": [],
+        }
+
+    step = TF_SECONDS.get(timeframe, 3600)
+    diffs = ts.diff().dt.total_seconds()
+
+    if market_type == "crypto":
+        is_gap = diffs > step * 1.5
+    else:
+        if step >= 86400:
+            # Daily futures: ignore weekends and 3-day holiday weekends
+            is_gap = diffs > 86400 * 4
+        else:
+            # Intraday futures: flag intraday gaps (same calendar day) OR multi-day gaps (> 4 days)
+            same_day = ts.dt.date == ts.shift(1).dt.date
+            is_gap = (same_day & (diffs > step * 1.5)) | (diffs > 86400 * 4)
+
+    gap_indices = diffs[is_gap].index
+    gap_count = int(len(gap_indices))
+    if gap_count == 0:
+        return {
+            "gap_count": 0,
+            "missing_bars": 0,
+            "largest_gap": "",
+            "completeness_pct": 100.0,
+            "top_gaps": [],
+        }
+
+    gap_durations = diffs.loc[gap_indices]
+    missing_bars = int(max(0, round(((gap_durations / step) - 1).clip(lower=1).sum())))
+    largest_sec = float(gap_durations.max())
+    completeness = round(len(ts) / (len(ts) + missing_bars) * 100.0, 1) if (len(ts) + missing_bars) > 0 else 100.0
+
+    top_idx = gap_durations.nlargest(5).index
+    top_gaps = []
+    for idx in top_idx:
+        prev_ts = ts.iloc[idx - 1]
+        curr_ts = ts.iloc[idx]
+        dur = float(diffs.iloc[idx])
+        top_gaps.append({
+            "start": str(prev_ts),
+            "end": str(curr_ts),
+            "duration": _format_duration(dur),
+        })
+
+    return {
+        "gap_count": gap_count,
+        "missing_bars": missing_bars,
+        "largest_gap": _format_duration(largest_sec),
+        "completeness_pct": completeness,
+        "top_gaps": top_gaps,
+    }
+
+
+def _read_timestamps_fast(path: Path) -> pd.Series:
+    ts_aliases = {"timestamp", "datetime", "date", "time", "open_time", "dt"}
+    if path.suffix.lower() == ".parquet":
+        import pyarrow.parquet as pq
+
+        schema_names = pq.read_schema(path).names
+        ts_col = next((c for c in schema_names if str(c).strip().lower() in ts_aliases), None)
+        if ts_col is not None:
+            raw_ts = pd.read_parquet(path, columns=[ts_col])[ts_col]
+        else:
+            df = normalize_ohlcv_df(pd.read_parquet(path))
+            return df["timestamp"]
+    else:
+        header = pd.read_csv(path, nrows=0).columns
+        ts_col = next((c for c in header if str(c).strip().lower() in ts_aliases), None)
+        if ts_col is not None:
+            raw_ts = pd.read_csv(path, usecols=[ts_col])[ts_col]
+        else:
+            df = normalize_ohlcv_df(pd.read_csv(path))
+            return df["timestamp"]
+
+    if pd.api.types.is_numeric_dtype(raw_ts):
+        unit = "ms" if raw_ts.dropna().median() > 1e11 else "s"
+        ts = pd.to_datetime(raw_ts, unit=unit, utc=False)
+    else:
+        ts = pd.to_datetime(raw_ts, utc=False)
+    return ts.dropna().sort_values().drop_duplicates().reset_index(drop=True)
+
+
+_DATASET_META_CACHE: dict[str, tuple[int, int, dict[str, Any]]] = {}
+_DF_CACHE: dict[str, tuple[int, int, pd.DataFrame]] = {}
+
+
+def _is_already_normalized(df: pd.DataFrame) -> bool:
+    cols = list(df.columns)
+    if cols != ["timestamp", "open", "high", "low", "close", "volume"]:
+        return False
+    return (
+        pd.api.types.is_datetime64_any_dtype(df["timestamp"])
+        and pd.api.types.is_numeric_dtype(df["open"])
+        and pd.api.types.is_numeric_dtype(df["close"])
+    )
 
 
 def list_datasets() -> list[dict[str, Any]]:
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     datasets: list[dict[str, Any]] = []
+    seen_keys: set[str] = set()
     for path in sorted(DATA_DIR.iterdir()):
         if path.suffix.lower() not in {".csv", ".parquet"}:
             continue
+        stat = path.stat()
+        cache_key = str(path)
+        seen_keys.add(cache_key)
+        cached = _DATASET_META_CACHE.get(cache_key)
+        if cached and cached[0] == stat.st_mtime_ns and cached[1] == stat.st_size:
+            datasets.append(cached[2])
+            continue
+
         stem = path.stem
         parts = stem.split("_")
         symbol = parts[0].upper()
         timeframe = parts[1] if len(parts) > 1 else "1h"
+        meta = KNOWN_INSTRUMENTS.get(symbol, {})
+        market_type = meta.get("market_type", "crypto" if symbol.endswith("USDT") else "futures")
+
+        gap_info = {
+            "gap_count": 0,
+            "missing_bars": 0,
+            "largest_gap": "",
+            "completeness_pct": 100.0,
+            "top_gaps": [],
+        }
         try:
-            df = pd.read_parquet(path) if path.suffix.lower() == ".parquet" else pd.read_csv(path)
-            df = normalize_ohlcv_df(df)
-            start_ts = str(df["timestamp"].iloc[0])
-            end_ts = str(df["timestamp"].iloc[-1])
-            bars = len(df)
+            ts = _read_timestamps_fast(path)
+            start_ts = str(ts.iloc[0]) if len(ts) > 0 else ""
+            end_ts = str(ts.iloc[-1]) if len(ts) > 0 else ""
+            bars = len(ts)
+            gap_info = _analyze_gaps(ts, timeframe, market_type)
         except Exception:
             start_ts, end_ts, bars = "", "", 0
 
-        meta = KNOWN_INSTRUMENTS.get(symbol, {})
-        datasets.append({
+        entry = {
             "filename": path.name,
             "symbol": symbol,
             "name": meta.get("name", f"{symbol} Custom Data"),
-            "market_type": meta.get("market_type", "crypto" if symbol.endswith("USDT") else "futures"),
+            "market_type": market_type,
             "timeframe": timeframe,
             "bars": bars,
             "start": start_ts,
             "end": end_ts,
-            "size_kb": round(path.stat().st_size / 1024, 1),
-        })
+            "size_kb": round(stat.st_size / 1024, 1),
+            **gap_info,
+        }
+        _DATASET_META_CACHE[cache_key] = (stat.st_mtime_ns, stat.st_size, entry)
+        datasets.append(entry)
+
+    # Prune deleted files from cache
+    for k in list(_DATASET_META_CACHE.keys()):
+        if k not in seen_keys:
+            _DATASET_META_CACHE.pop(k, None)
+
     return datasets
 
 
@@ -215,8 +419,18 @@ def save_uploaded_dataset(symbol: str, timeframe: str, filename: str, content: b
         raise ValueError("仅支持 .csv 或 .parquet 格式的行情文件。")
 
     df = normalize_ohlcv_df(df)
-    target = DATA_DIR / f"{sym}_{timeframe}.csv"
-    df.to_csv(target, index=False)
+    if ext == ".parquet":
+        target = DATA_DIR / f"{sym}_{timeframe}.parquet"
+        df.to_parquet(target, index=False)
+        stale_csv = DATA_DIR / f"{sym}_{timeframe}.csv"
+        if stale_csv.exists():
+            stale_csv.unlink()
+    else:
+        target = DATA_DIR / f"{sym}_{timeframe}.csv"
+        df.to_csv(target, index=False)
+        stale_parquet = DATA_DIR / f"{sym}_{timeframe}.parquet"
+        if stale_parquet.exists():
+            stale_parquet.unlink()
     return {
         "filename": target.name,
         "symbol": sym,
@@ -230,7 +444,7 @@ def save_uploaded_dataset(symbol: str, timeframe: str, filename: str, content: b
 async def sync_binance_klines(symbol: str, timeframe: str = "1h", limit: int = 1000) -> dict[str, Any]:
     """Fetch public OHLCV klines from Binance REST API for crypto symbols."""
     sym = symbol.upper().strip()
-    interval = timeframe if timeframe in {"15m", "30m", "1h", "4h", "1d"} else "1h"
+    interval = timeframe if timeframe in BINANCE_INTERVALS else "1h"
     url = "https://api.binance.com/api/v3/klines"
     params = {"symbol": sym, "interval": interval, "limit": min(limit, 1000)}
     async with httpx.AsyncClient(timeout=15.0) as client:

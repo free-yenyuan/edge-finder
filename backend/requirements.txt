@@ -7,3 +7,4 @@ httpx==0.28.1
 python-multipart==0.0.20
 pyarrow==18.1.0
 backtrader==1.9.78.123
+mcp>=1.2.0
