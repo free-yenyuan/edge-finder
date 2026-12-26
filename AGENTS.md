@@ -23,3 +23,12 @@ description: EdgeFinder 量化引擎性能、MBO 数据规范与统计建模硬�
 ## 4. 前端与本机 Windows 构建约定
 - 本仓库在当前 Windows 环境下使用 `npx next build --webpack`（Turbopack 原生 SWC 绑定不可用）。
 - 首页初始化不得用 `Promise.all` 将策略列表渲染阻塞在慢速数据源扫描接口上，各模块应独立回填状态。
+
+## 5. 回测与策略代码强制独立子 Agent 盲审门禁
+- 凡编写或重构回测引擎（`backtest_engine.py`）、策略信号引擎、入场 Trigger 或仓位/风控模块，**严禁仅由编写者自查自证**；交付最终回测结论前，**必须派出独立的只读 `research` 子 Agent 执行盲审**。
+- 盲审必查清单：
+  1. **零未来函数与会话边界**：防跨日 `day_id` 守卫、节假日半日盘强制日内清仓、禁止同 bar 平仓后无缝重入。
+  2. **撮合与资金精确对账**：部分止盈/加减仓/反手及 `position_size` 缩放须满足 `sum(trades) == realized_equity_pnl`（`$0.00` 对账），并核查 `1-bar shift` 与止盈/止损执行语义。
+  3. **特征符号与多 Bar 触发同步**：核对 MBO 特征符号定义（如 `mbo_absorption` 与 `delta` 同号、`wall_refill` 方向）、多 Bar Trigger 与关键位触碰窗口及结构止损低/高点对齐。
+  4. **策略原著忠实度对照**：若策略源自外部 Playbook、论文、文档或视频，须另派（或同轮指派）子 Agent 对照原始出处逐模型核验规则、关键位与触发器，不得靠记忆臆断。
+- 若盲审检出 P0/P1 缺陷，须全部修复后**再次派出子 Agent 复审放行**，方可输出正式排行榜与策略结论。
