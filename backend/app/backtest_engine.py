@@ -1246,14 +1246,19 @@ def _run_vectorized_backtest(
     if len(sig) != n:
         raise ValueError(f"generate_signals 返回长度 ({len(sig)}) 与行情 K 线数 ({n}) 不一致。")
 
-    # Clean NaN/inf and clamp to {-1, 0, 1}
+    # Clean NaN/inf; preserve custom signed contract sizing (e.g. ±2, ±3) when strategy emits non-unit magnitudes
     sig = np.nan_to_num(sig, nan=0.0, posinf=1.0, neginf=-1.0)
-    sig = np.sign(sig).astype(np.int8)
+    nz = np.abs(sig) > 1e-9
+    has_custom_size = bool(np.any(nz & (np.abs(np.abs(sig) - 1.0) > 1e-9)))
+    if has_custom_size:
+        sig_val = sig.astype(np.float64, copy=False)
+    else:
+        sig_val = np.sign(sig).astype(np.float64)
 
-    # Shift signal by 1 bar to strictly prevent lookahead bias (signal at close[t-1] fills at open[t]/close[t])
-    pos = np.empty(n, dtype=np.int8)
-    pos[0] = 0
-    pos[1:] = sig[:-1]
+    # Shift signal by 1 bar to strictly prevent lookahead bias (signal at close[t-1] fills at open[t])
+    pos = np.empty(n, dtype=np.float64)
+    pos[0] = 0.0
+    pos[1:] = sig_val[:-1]
 
     close = df["close"].to_numpy(dtype=np.float64)
     open_p = df["open"].to_numpy(dtype=np.float64)
@@ -1267,11 +1272,11 @@ def _run_vectorized_backtest(
     position_size = float(strategy["position_size"])
 
     # Detect exact bar indices where position changes
-    pos_prev = np.empty(n, dtype=np.int8)
-    pos_prev[0] = 0
+    pos_prev = np.empty(n, dtype=np.float64)
+    pos_prev[0] = 0.0
     pos_prev[1:] = pos[:-1]
-    delta_pos = pos.astype(np.int16) - pos_prev.astype(np.int16)
-    change_idx = np.flatnonzero(delta_pos != 0)
+    delta_pos = pos - pos_prev
+    change_idx = np.flatnonzero(np.abs(delta_pos) > 1e-9)
 
     # Detect genuine Level 2 orderbook columns (bid_px_00..09 / ask_px_00..09) for depth-walk execution.
     # Compiled MBO datasets without full L2 depth use the strategy's configured slippage so 1m/5m/1h
@@ -1327,48 +1332,45 @@ def _run_vectorized_backtest(
         l2_mid_at_change = mid_ch
 
     if market_type == "futures":
-        contracts = max(1.0, float(int(round(position_size))))
-        bar_pnl = (
-            pos_prev.astype(np.float64) * gap_diff
-            + pos.astype(np.float64) * body_diff
-        ) * (point_value * contracts)
-        traded_contracts = np.abs(delta_pos).astype(np.float64) * contracts
+        base_contracts = 1.0 if has_custom_size else max(1.0, float(int(round(position_size))))
+        bar_pnl = (pos_prev * gap_diff + pos * body_diff) * (point_value * base_contracts)
+        traded_contracts = np.abs(delta_pos) * base_contracts
         if has_l2_book and fill_prices_at_change is not None and l2_mid_at_change is not None:
             l2_impact = np.zeros(n, dtype=np.float64)
             d_ch = delta_pos[change_idx]
             slip_pts = np.where(d_ch > 0, fill_prices_at_change - l2_mid_at_change, l2_mid_at_change - fill_prices_at_change)
-            l2_impact[change_idx] = np.maximum(0.0, slip_pts) * np.abs(d_ch).astype(np.float64) * contracts * point_value
+            l2_impact[change_idx] = np.maximum(0.0, slip_pts) * np.abs(d_ch) * base_contracts * point_value
             tx_cost = traded_contracts * commission + l2_impact
         else:
             tx_cost = traded_contracts * (commission + slippage * point_value)
         net_bar_pnl = bar_pnl - tx_cost
         equity = initial_capital + np.cumsum(net_bar_pnl)
     else:
-        frac = position_size if 0 < position_size <= 1.0 else 0.95
+        frac = 1.0 if has_custom_size else (position_size if 0 < position_size <= 1.0 else 0.95)
         gap_ret = np.empty(n, dtype=np.float64)
         gap_ret[0] = 0.0
         if n > 1:
             gap_ret[1:] = (open_p[1:] / np.maximum(close[:-1], 1e-12)) - 1.0
         body_ret = (close / np.maximum(open_p, 1e-12)) - 1.0
         gross_ret = (
-            (1.0 + pos_prev.astype(np.float64) * frac * gap_ret)
-            * (1.0 + pos.astype(np.float64) * frac * body_ret)
+            (1.0 + pos_prev * frac * gap_ret)
+            * (1.0 + pos * frac * body_ret)
             - 1.0
         )
-        turnover = np.abs(delta_pos).astype(np.float64) * frac
+        turnover = np.abs(delta_pos) * frac
         if has_l2_book and fill_prices_at_change is not None and l2_mid_at_change is not None:
             l2_slip_ret = np.zeros(n, dtype=np.float64)
             d_ch = delta_pos[change_idx]
             safe_mid = np.maximum(l2_mid_at_change, 1e-12)
             slip_pct = np.where(d_ch > 0, (fill_prices_at_change - safe_mid) / safe_mid, (safe_mid - fill_prices_at_change) / safe_mid)
-            l2_slip_ret[change_idx] = np.maximum(0.0, slip_pct) * np.abs(d_ch).astype(np.float64) * frac
+            l2_slip_ret[change_idx] = np.maximum(0.0, slip_pct) * np.abs(d_ch) * frac
             strat_ret = gross_ret - turnover * commission - l2_slip_ret
         else:
             strat_ret = gross_ret - turnover * (commission + slippage)
         strat_ret = np.clip(strat_ret, -0.99, 10.0)
         equity = initial_capital * np.cumprod(1.0 + strat_ret)
 
-    # Vectorized C-speed trade extraction (zero Python loop over 360k+ HFT trades -> ~2ms!)
+    # Vectorized C-speed trade extraction (supports both unit {-1,0,1} and custom ±size!)
     if len(change_idx) > 0:
         fill_all = (
             fill_prices_at_change
@@ -1377,29 +1379,32 @@ def _run_vectorized_backtest(
         )
         pos_ch = pos[change_idx]
         pos_prev_ch = pos_prev[change_idx]
-        entry_pos_ch = np.flatnonzero(pos_ch != 0)
-        exit_pos_ch = np.flatnonzero(pos_prev_ch != 0)
+        sign_ch = np.sign(pos_ch)
+        sign_prev_ch = np.sign(pos_prev_ch)
+        # Entry occurs when moving from flat to non-flat or flipping direction; exit when moving from non-flat to flat/opposite
+        entry_pos_ch = np.flatnonzero((sign_ch != 0) & (sign_ch != sign_prev_ch))
+        exit_pos_ch = np.flatnonzero((sign_prev_ch != 0) & (sign_ch != sign_prev_ch))
         n_closed = min(len(entry_pos_ch), len(exit_pos_ch))
         entry_pos_ch = entry_pos_ch[:n_closed]
         exit_pos_ch = exit_pos_ch[:n_closed]
 
         e_idx_arr = change_idx[entry_pos_ch]
         x_idx_arr = change_idx[exit_pos_ch]
-        sides_arr = pos_ch[entry_pos_ch].astype(np.int8)
+        sides_arr = sign_ch[entry_pos_ch].astype(np.int8)
         e_px_arr = fill_all[entry_pos_ch]
         x_px_arr = fill_all[exit_pos_ch]
         bars_held_arr = np.maximum(1, x_idx_arr - e_idx_arr)
 
         if market_type == "futures":
-            contracts = max(1.0, float(int(round(position_size))))
-            qty_arr = np.full(n_closed, contracts, dtype=np.float64)
-            gross_arr = (x_px_arr - e_px_arr) * sides_arr * point_value * contracts
+            base_contracts = 1.0 if has_custom_size else max(1.0, float(int(round(position_size))))
+            qty_arr = np.abs(pos_ch[entry_pos_ch]) * base_contracts
+            gross_arr = (x_px_arr - e_px_arr) * sides_arr * point_value * qty_arr
             comm_unit = commission if has_l2_book else (commission + slippage * point_value)
-            comm_arr = np.full(n_closed, 2.0 * contracts * comm_unit, dtype=np.float64)
+            comm_arr = 2.0 * qty_arr * comm_unit
         else:
-            frac = position_size if 0 < position_size <= 1.0 else 0.95
+            frac = 1.0 if has_custom_size else (position_size if 0 < position_size <= 1.0 else 0.95)
             eq_entry = np.where(e_idx_arr > 0, equity[np.maximum(0, e_idx_arr - 1)], initial_capital)
-            qty_arr = np.maximum(0.0, (eq_entry * frac) / np.maximum(e_px_arr, 1e-12))
+            qty_arr = np.maximum(0.0, (eq_entry * np.abs(pos_ch[entry_pos_ch]) * frac) / np.maximum(e_px_arr, 1e-12))
             gross_arr = (x_px_arr - e_px_arr) * sides_arr * qty_arr
             comm_rate = commission if has_l2_book else (commission + slippage)
             comm_arr = (e_px_arr + x_px_arr) * qty_arr * comm_rate
