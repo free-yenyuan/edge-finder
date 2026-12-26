@@ -1226,9 +1226,20 @@ def _run_vectorized_backtest(
 
     # Zero-copy shallow view: preserves ALL OHLCV + Level 2 columns at ~0.05ms cost
     work_df = df.copy(deep=False)
+    work_df.attrs = dict(work_df.attrs)
+    work_df.attrs.pop("trade_annotations", None)
     raw_sig = gen_fn(work_df)
     if progress_cb:
         progress_cb(62, "向量化盘口撮合与净值计算...")
+
+    trade_annotations: dict[int, dict[str, Any]] = {}
+    if isinstance(raw_sig, dict) and "signal" in raw_sig:
+        ann = raw_sig.get("trade_annotations")
+        if isinstance(ann, dict):
+            trade_annotations = ann
+        raw_sig = raw_sig["signal"]
+    elif isinstance(work_df.attrs.get("trade_annotations"), dict):
+        trade_annotations = work_df.attrs["trade_annotations"]
 
     if isinstance(raw_sig, pd.DataFrame):
         if "signal" in raw_sig.columns:
@@ -1523,9 +1534,11 @@ def _run_vectorized_backtest(
 
     # Materialize Python dicts ONLY for the last 500 trades returned to UI
     tail_start = max(0, n_closed - 500)
-    tail_trades: list[dict[str, Any]] = [
-        {
-            "entry_time": str(pd.Timestamp(ts_arr[int(e_idx_arr[i])]))[:19],
+    tail_trades: list[dict[str, Any]] = []
+    for i in range(tail_start, n_closed):
+        e_bar = int(e_idx_arr[i])
+        tr_item: dict[str, Any] = {
+            "entry_time": str(pd.Timestamp(ts_arr[e_bar]))[:19],
             "exit_time": str(pd.Timestamp(ts_arr[int(x_idx_arr[i])]))[:19],
             "side": "LONG" if int(sides_arr[i]) > 0 else "SHORT",
             "qty": round(float(qty_arr[i]), 6),
@@ -1536,8 +1549,14 @@ def _run_vectorized_backtest(
             "net_pnl": round(float(net_arr[i]), 2),
             "bars_held": int(bars_held_arr[i]),
         }
-        for i in range(tail_start, n_closed)
-    ]
+        if trade_annotations:
+            ann_obj = trade_annotations.get(e_bar - 1) or trade_annotations.get(e_bar)
+            if isinstance(ann_obj, dict):
+                if ann_obj.get("note"):
+                    tr_item["note"] = str(ann_obj["note"])
+                if isinstance(ann_obj.get("overlays"), list) and ann_obj["overlays"]:
+                    tr_item["overlays"] = ann_obj["overlays"]
+        tail_trades.append(tr_item)
 
     if progress_cb:
         progress_cb(82, f"市场体制分类与反事实复盘诊断（{n_closed:,} 笔交易）...")

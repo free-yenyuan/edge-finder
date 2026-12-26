@@ -32,3 +32,7 @@ description: EdgeFinder 量化引擎性能、MBO 数据规范与统计建模硬�
   3. **特征符号与多 Bar 触发同步**：核对 MBO 特征符号定义（如 `mbo_absorption` 与 `delta` 同号、`wall_refill` 方向）、多 Bar Trigger 与关键位触碰窗口及结构止损低/高点对齐。
   4. **策略原著忠实度对照**：若策略源自外部 Playbook、论文、文档或视频，须另派（或同轮指派）子 Agent 对照原始出处逐模型核验规则、关键位与触发器，不得靠记忆臆断。
 - 若盲审检出 P0/P1 缺陷，须全部修复后**再次派出子 Agent 复审放行**，方可输出正式排行榜与策略结论。
+
+## 6. 每笔交易自动备注与 TradingView 图表标注协议
+- 凡编写依赖关键价位、价值区（VAH/VAL/POC、IVB、盘整箱体）或特定订单流触发形态的策略，应在 `generate_signals(df)` 中通过 `df.attrs["trade_annotations"][signal_bar] = {"note": str, "overlays": [...]}`（或返回 `{"signal": sig, "trade_annotations": ...}`）自动输出每笔交易的判定备注与图表叠加层（支持 `level` 水平射线、`zone` 阴影区域+可选 `mid_price` 虚线、`text` K 线文字标注），以便在 TradingView 回放图表中直观校验策略判定。
+- 已落盘回测支持通过 `PATCH /api/runs/{run_id}/trades/{trade_index}/annotations` 或 MCP 工具 `update_trade_annotations` 追加人工/Agent 复盘备注与叠加层（完整协议见 MCP 工具 `get_trade_annotations_schema`）。

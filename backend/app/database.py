@@ -443,6 +443,37 @@ def get_backtest_run(run_id: str) -> dict[str, Any] | None:
         conn.close()
 
 
+def update_trade_annotations(
+    run_id: str,
+    trade_index: int,
+    user_note: str | None = None,
+    overlays: list[dict[str, Any]] | None = None,
+) -> dict[str, Any] | None:
+    """Persist per-trade review notes & chart overlays (levels, zones, text) into backtest_runs.trades_json."""
+    conn = get_conn()
+    try:
+        row = conn.execute("SELECT trades_json FROM backtest_runs WHERE id = ?", (run_id,)).fetchone()
+        if not row:
+            return None
+        trades = json.loads(row["trades_json"] or "[]")
+        if not isinstance(trades, list) or trade_index < 0 or trade_index >= len(trades):
+            return None
+        tr = dict(trades[trade_index])
+        if user_note is not None:
+            tr["user_note"] = user_note
+        if overlays is not None:
+            tr["overlays"] = overlays
+        trades[trade_index] = tr
+        conn.execute(
+            "UPDATE backtest_runs SET trades_json = ? WHERE id = ?",
+            (json.dumps(trades, ensure_ascii=False), run_id),
+        )
+        conn.commit()
+        return tr
+    finally:
+        conn.close()
+
+
 def list_comparison_data() -> list[dict[str, Any]]:
     """Return every strategy with its latest successful backtest run for side-by-side comparison."""
     conn = get_conn()

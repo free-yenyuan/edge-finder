@@ -915,6 +915,29 @@ def get_trade_candles(
     }
 
 
+@app.patch("/api/runs/{run_id}/trades/{trade_index}/annotations")
+def patch_trade_annotations(
+    run_id: str,
+    trade_index: int,
+    payload: dict[str, Any],
+) -> dict[str, Any]:
+    user_note = payload.get("user_note")
+    overlays = payload.get("overlays")
+    if user_note is not None and not isinstance(user_note, str):
+        raise HTTPException(status_code=400, detail="user_note 必须为字符串")
+    if overlays is not None and not isinstance(overlays, list):
+        raise HTTPException(status_code=400, detail="overlays 必须为数组")
+    updated = database.update_trade_annotations(
+        run_id=run_id,
+        trade_index=trade_index,
+        user_note=user_note,
+        overlays=overlays,
+    )
+    if updated is None:
+        raise HTTPException(status_code=404, detail="回测记录或交易序号不存在")
+    return {"trade": updated}
+
+
 @app.post("/api/strategies/{strategy_id}/chat")
 async def chat_with_agent(strategy_id: str, req: ChatRequest) -> dict[str, Any]:
     strat = database.get_strategy(strategy_id)

@@ -21,7 +21,10 @@ mcp = _MCPServer(
         "cross-instrument helpers `align_symbol(df, 'VIX')` / `load_symbol('VIX')`, full Level 2 orderbook "
         "depth execution + C-speed `compute_l2_features(df, levels=10)`, AND Level 3 MBO order-flow "
         "streaming compilation + C-speed `compute_mbo_features(df)` returning mbo_ofi/mbo_delta/mbo_cvd/mbo_cancel_ratio), "
-        "plus Backtrader `bt.Strategy` compatibility."
+        "per-trade review notes & TradingView chart overlays (strategies may emit `df.attrs['trade_annotations'][signal_bar]` "
+        "with `note` and `overlays` of type `level` [anchored horizontal ray], `zone` [shaded box + dashed mid_price], "
+        "and `text` [bar callout], or post-process any trade via `update_trade_annotations` / inspect schema via "
+        "`get_trade_annotations_schema`), plus Backtrader `bt.Strategy` compatibility."
     ),
 )
 
@@ -202,7 +205,8 @@ def run_backtest(
 ) -> dict[str, Any]:
     """Execute a backtest for a strategy and persist the run to EdgeFinder's database.
 
-    - Prefer defining `def generate_signals(df):` returning {-1, 0, 1} for 200x-faster NumPy vectorized execution (~0.5s on 3.8M bars).
+    - Prefer defining `def generate_signals(df):` returning {-1, 0, 1} (or signed contract sizes like ±2, ±1.4) for 200x-faster NumPy vectorized execution (~0.5s on 3.8M bars).
+    - Recommended: attach per-trade judgment notes and TradingView chart overlays via `df.attrs["trade_annotations"][signal_bar] = {"note": str, "overlays": [...]}` (or return `{"signal": sig, "trade_annotations": ...}`) so users can visually verify key levels (`level`), shaded Value Area / demand zones (`zone`), and trigger callouts (`text`) in the trade replay chart. Call `get_trade_annotations_schema()` for exact field formats.
     - Also supports legacy `class UserStrategy(bt.Strategy):` (Backtrader Turbo).
     - `split_mode`: 'is' (Step 1 In-Sample), 'oos' (Step 2 Out-of-Sample), or 'full' (Step 3 Full 100% dataset).
     """
@@ -416,6 +420,69 @@ def save_experience_card(
             "tokens": tokens,
         }
     )
+
+
+@mcp.tool()
+def get_trade_annotations_schema() -> dict[str, Any]:
+    """Return the exact schema and Python snippet for emitting per-trade notes & TradingView chart overlays (level rays, shaded zones, text markers) from `generate_signals(df)` or via `update_trade_annotations`."""
+    return {
+        "how_to_emit_in_strategy": (
+            "Inside `generate_signals(df)`, populate `df.attrs['trade_annotations'] = {signal_bar_idx: {'note': '...', 'overlays': [...]}}` "
+            "(keyed by the signal bar `t`, automatically aligned to the 1-bar-shifted entry fill at `t+1`), "
+            "or return `{'signal': sig, 'trade_annotations': annotations}`."
+        ),
+        "overlay_types": {
+            "level": {
+                "type": "level",
+                "price": 21450.5,
+                "label": "IVB VAH",
+                "color": "#38bdf8",
+                "style": "solid | dashed | dotted",
+                "start_time": "2026-03-10 14:30:00 (optional; if set, draws an anchored horizontal ray with dot + right-side label & price pill)",
+                "source": "strategy | user",
+            },
+            "zone": {
+                "type": "zone",
+                "price_low": 21380.0,
+                "price_high": 21420.0,
+                "mid_price": "21400.0 (optional; draws dashed midline such as POC / 50%)",
+                "label": "Prev RTH VA",
+                "color": "#22c55e",
+                "start_time": "2026-03-10 13:30:00 (optional)",
+                "end_time": "2026-03-10 16:00:00 (optional; defaults to right edge)",
+                "source": "strategy | user",
+            },
+            "text": {
+                "type": "text",
+                "time": "2026-03-10 14:35:00",
+                "text": "2-bar Absorption",
+                "color": "#f59e0b",
+                "position": "belowBar | aboveBar",
+                "source": "strategy | user",
+            },
+        },
+        "post_trade_api": "PATCH /api/runs/{run_id}/trades/{trade_index}/annotations (or MCP tool `update_trade_annotations`)",
+    }
+
+
+@mcp.tool()
+def update_trade_annotations(
+    run_id: str,
+    trade_index: int,
+    user_note: str | None = None,
+    overlays: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Attach or update post-trade review notes (`user_note`) and TradingView chart overlays (`overlays`: level rays, shaded zones, text markers) for a specific trade in a saved backtest run."""
+    database.init_db()
+    updated = database.update_trade_annotations(
+        run_id=run_id,
+        trade_index=trade_index,
+        user_note=user_note,
+        overlays=overlays,
+    )
+    if updated is None:
+        raise ValueError(f"Backtest run or trade index not found: run_id={run_id}, trade_index={trade_index}")
+    return {"run_id": run_id, "trade_index": trade_index, "trade": updated}
 
 
 def main() -> None:

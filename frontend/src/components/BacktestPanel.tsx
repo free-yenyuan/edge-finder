@@ -1300,9 +1300,13 @@ export function BacktestPanel({
       {activeTradeIdx !== null && selectedRun && selectedRun.trades[activeTradeIdx] && (
         <TradeChartModal
           strategy={strategy}
+          runId={selectedRun.id}
           trades={selectedRun.trades}
           tradeIndex={activeTradeIdx}
           onChangeIndex={(nextIdx) => setActiveTradeIdx(nextIdx)}
+          onTradeUpdated={(idx, updatedTrade) => {
+            selectedRun.trades[idx] = updatedTrade;
+          }}
           onClose={() => setActiveTradeIdx(null)}
         />
       )}

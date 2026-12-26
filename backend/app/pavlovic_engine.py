@@ -572,7 +572,7 @@ def build_pavlovic_context(
         cvd_div_bear[6:] = rth_ok & (high[6:] >= high_max_5) & (rth_cvd[6:] < cvd_max_5)
 
     return {
-        "n": n, "bar_min": bar_min,
+        "n": n, "bar_min": bar_min, "ts": df["timestamp"].to_numpy(),
         "open": open_p, "high": high, "low": low, "close": close,
         "low_2": low_2, "high_2": high_2, "low_3": low_3, "high_3": high_3,
         "volume": volume, "delta": delta, "buy_vol": buy_vol, "sell_vol": sell_vol,
@@ -692,6 +692,7 @@ class _TradeState:
         "pos", "init_qty", "entry_px", "sl", "tp", "be_trigger", "be_moved",
         "partial_taken", "runner_mode", "trades_today", "day_stopped",
         "risk_usd", "point_value", "contract_step", "max_contracts",
+        "annotations",
     )
 
     def __init__(
@@ -705,6 +706,7 @@ class _TradeState:
         self.point_value = float(point_value)
         self.contract_step = max(0.01, float(contract_step))
         self.max_contracts = max(self.contract_step, float(max_contracts))
+        self.annotations: dict[int, dict[str, Any]] = {}
         self.reset_day()
 
     def reset_day(self) -> None:
@@ -863,6 +865,110 @@ class _TradeState:
         self.runner_mode = runner_mode
         self.trades_today += 1
         return True
+
+    def record_annotation(
+        self,
+        t: int,
+        ts_arr: np.ndarray,
+        model_label: str,
+        trigger_label: str = "",
+        key_level: float | None = None,
+        key_label: str = "",
+        anchor_bar: int | None = None,
+        zone: dict[str, Any] | None = None,
+        proj_level: float | None = None,
+        bias_val: int | None = None,
+    ) -> None:
+        """Record structured trade note + TradingView overlays (levels, zones, text) at signal bar t."""
+        ts_t = str(pd.Timestamp(ts_arr[t]))[:19]
+        anchor_ts = str(pd.Timestamp(ts_arr[anchor_bar]))[:19] if (anchor_bar is not None and 0 <= anchor_bar < len(ts_arr)) else ts_t
+        side_str = "LONG" if self.pos > 0 else "SHORT"
+        bias_str = ""
+        if bias_val is not None:
+            bias_str = " | Bias: " + ("Bullish" if bias_val > 0 else ("Bearish" if bias_val < 0 else "Neutral"))
+        trig_str = f" | Trigger: {trigger_label}" if trigger_label else ""
+        lvl_str = f" @ {key_label}={key_level:.2f}" if (key_level is not None and not np.isnan(key_level)) else ""
+        note = (
+            f"{model_label} ({side_str}){bias_str}{trig_str}{lvl_str} | "
+            f"SL={self.sl:.2f}, TP={self.tp:.2f}, Qty={self.init_qty:g} NQ"
+        )
+
+        overlays: list[dict[str, Any]] = []
+        if zone is not None:
+            z_lo = zone.get("price_low")
+            z_hi = zone.get("price_high")
+            if z_lo is not None and z_hi is not None and not (np.isnan(z_lo) or np.isnan(z_hi)) and z_hi > z_lo:
+                z_obj: dict[str, Any] = {
+                    "id": f"auto-zone-{t}",
+                    "type": "zone",
+                    "price_low": round(float(z_lo), 4),
+                    "price_high": round(float(z_hi), 4),
+                    "label": str(zone.get("label", "Value Area")),
+                    "color": str(zone.get("color", "#22c55e" if self.pos > 0 else "#ef4444")),
+                    "source": "strategy",
+                }
+                z_mid = zone.get("mid_price")
+                if z_mid is not None and not np.isnan(z_mid):
+                    z_obj["mid_price"] = round(float(z_mid), 4)
+                if zone.get("start_bar") is not None and 0 <= int(zone["start_bar"]) < len(ts_arr):
+                    z_obj["start_time"] = str(pd.Timestamp(ts_arr[int(zone["start_bar"])]))[:19]
+                overlays.append(z_obj)
+
+        if key_level is not None and not np.isnan(key_level):
+            overlays.append({
+                "id": f"auto-key-{t}",
+                "type": "level",
+                "price": round(float(key_level), 4),
+                "label": key_label or "Key Level",
+                "color": "#38bdf8",
+                "style": "solid",
+                "start_time": anchor_ts,
+                "source": "strategy",
+            })
+
+        overlays.append({
+            "id": f"auto-sl-{t}",
+            "type": "level",
+            "price": round(float(self.sl), 4),
+            "label": "SL",
+            "color": "#ef4444",
+            "style": "dashed",
+            "start_time": ts_t,
+            "source": "strategy",
+        })
+        overlays.append({
+            "id": f"auto-tp-{t}",
+            "type": "level",
+            "price": round(float(self.tp), 4),
+            "label": "TP 1:2R",
+            "color": "#10b981",
+            "style": "dashed",
+            "start_time": ts_t,
+            "source": "strategy",
+        })
+        if proj_level is not None and not np.isnan(proj_level):
+            overlays.append({
+                "id": f"auto-proj-{t}",
+                "type": "level",
+                "price": round(float(proj_level), 4),
+                "label": "IVB Proj",
+                "color": "#f59e0b",
+                "style": "dotted",
+                "start_time": ts_t,
+                "source": "strategy",
+            })
+        if trigger_label:
+            overlays.append({
+                "id": f"auto-txt-{t}",
+                "type": "text",
+                "time": ts_t,
+                "text": trigger_label,
+                "color": "#f59e0b",
+                "position": "belowBar" if self.pos > 0 else "aboveBar",
+                "source": "strategy",
+            })
+
+        self.annotations[t] = {"note": note, "overlays": overlays}
 
 
 def _update_ivb_dir(
@@ -1069,14 +1175,27 @@ def run_model_2_open_range_value_retest(
                 if ivb_dir == 1:
                     sp = _trigger_span_at(t, ab1_b, ab2_b, vs_b)
                     ok, sl_w = _match_level_long(t, ivah[t], tol, sp, low, low_2, low_3, close, atr)
-                    if ok:
-                        st.open_trade(1, close[t], sl_w, atr[t], rr_target=rr_target, be_r=be_r, proj_cap=pu[t])
+                    if ok and st.open_trade(1, close[t], sl_w, atr[t], rr_target=rr_target, be_r=be_r, proj_cap=pu[t]):
+                        t_lbl = "1-bar Absorption" if (sp & 1) else ("2-bar Absorption" if (sp & 2) else "1m Value Shift")
+                        st.record_annotation(
+                            t, ctx["ts"], "Open Range #02", t_lbl,
+                            key_level=ivah[t], key_label="IVB VAH", anchor_bar=act_idx,
+                            zone={"price_low": ival[t], "price_high": ivah[t], "mid_price": ctx["ivb_poc"][t], "label": "IVB Value Area", "color": "#22c55e", "start_bar": max(s, act_idx - 30)},
+                            proj_level=pu[t],
+                        )
                 elif ivb_dir == -1:
                     sp = _trigger_span_at(t, ab1_s, ab2_s, vs_s)
                     ok, sl_w = _match_level_short(t, ival[t], tol, sp, high, high_2, high_3, close, atr)
-                    if ok:
-                        st.open_trade(-1, close[t], sl_w, atr[t], rr_target=rr_target, be_r=be_r, proj_cap=pd_[t])
+                    if ok and st.open_trade(-1, close[t], sl_w, atr[t], rr_target=rr_target, be_r=be_r, proj_cap=pd_[t]):
+                        t_lbl = "1-bar Absorption" if (sp & 1) else ("2-bar Absorption" if (sp & 2) else "1m Value Shift")
+                        st.record_annotation(
+                            t, ctx["ts"], "Open Range #02", t_lbl,
+                            key_level=ival[t], key_label="IVB VAL", anchor_bar=act_idx,
+                            zone={"price_low": ival[t], "price_high": ivah[t], "mid_price": ctx["ivb_poc"][t], "label": "IVB Value Area", "color": "#ef4444", "start_bar": max(s, act_idx - 30)},
+                            proj_level=pd_[t],
+                        )
             sig[t] = st.pos
+    df.attrs["trade_annotations"] = st.annotations
     return sig
 
 
@@ -1146,13 +1265,26 @@ def run_model_3_ivb_pb(
                     tol = 0.45 * atr[t]
                     if ivb_dir == 1 and poc_pos >= 0.62 and val >= ih[t] - 0.15 * atr[t]:
                         ok, sl_w = _match_level_long(t, val, tol, sp, low, low_2, low_3, close, atr)
-                        if ok:
-                            st.open_trade(1, close[t], sl_w, atr[t], rr_target=rr_target, be_r=be_r, proj_cap=pu[t])
+                        if ok and st.open_trade(1, close[t], sl_w, atr[t], rr_target=rr_target, be_r=be_r, proj_cap=pu[t]):
+                            t_lbl = "1-bar Absorption" if (sp & 1) else "2-bar Absorption"
+                            st.record_annotation(
+                                t, ctx["ts"], "IVB p-b #03 (p-shape)", t_lbl,
+                                key_level=val, key_label="p-shape VAL", anchor_bar=anchor_idx,
+                                zone={"price_low": val, "price_high": vah, "mid_price": poc, "label": "p-shape VA", "color": "#22c55e", "start_bar": anchor_idx},
+                                proj_level=pu[t],
+                            )
                     elif ivb_dir == -1 and poc_pos <= 0.38 and vah <= il[t] + 0.15 * atr[t]:
                         ok, sl_w = _match_level_short(t, vah, tol, sp, high, high_2, high_3, close, atr)
-                        if ok:
-                            st.open_trade(-1, close[t], sl_w, atr[t], rr_target=rr_target, be_r=be_r, proj_cap=pd_[t])
+                        if ok and st.open_trade(-1, close[t], sl_w, atr[t], rr_target=rr_target, be_r=be_r, proj_cap=pd_[t]):
+                            t_lbl = "1-bar Absorption" if (sp & 1) else "2-bar Absorption"
+                            st.record_annotation(
+                                t, ctx["ts"], "IVB p-b #03 (b-shape)", t_lbl,
+                                key_level=vah, key_label="b-shape VAH", anchor_bar=anchor_idx,
+                                zone={"price_low": val, "price_high": vah, "mid_price": poc, "label": "b-shape VA", "color": "#ef4444", "start_bar": anchor_idx},
+                                proj_level=pd_[t],
+                            )
             sig[t] = st.pos
+    df.attrs["trade_annotations"] = st.annotations
     return sig
 
 
@@ -1827,15 +1959,38 @@ def run_model_11_daily_profile_pf(
                     if ok1 or ok2:
                         # Per Foundations p.11: stop below lowest 5m candle (2-bar structural low)
                         sl_wick = min(sl1 if ok1 else sl2, float(low_2[t]))
-                        st.open_trade(1, close[t], sl_wick, atr[t], rr_target=rr_target, be_r=be_r)
+                        if st.open_trade(1, close[t], sl_wick, atr[t], rr_target=rr_target, be_r=be_r):
+                            t_lbl = "1-bar Absorption" if (sp & 1) else ("2-bar Absorption" if ctx["abs_bull_2"][t] else "PF Big Clash")
+                            if cvd_b[t]:
+                                t_lbl += " + CVD Div"
+                            st.record_annotation(
+                                t, ctx["ts"], "Daily Profile #11", t_lbl,
+                                key_level=pval[t] if ok1 else def_l[t],
+                                key_label="Prev VAL" if ok1 else "Delta Defense",
+                                anchor_bar=max(s, t - 20),
+                                zone={"price_low": pval[t], "price_high": pvah[t], "mid_price": ctx["prev_poc"][t], "label": "Prev RTH VA", "color": "#22c55e", "start_bar": max(s, t - 25)},
+                                bias_val=int(bias[t]),
+                            )
                 elif bias[t] == -1:
                     sp = _trigger_span_at(t, t1_s, t2_s)
                     ok1, sl1 = _match_level_short(t, pvah[t], tol_s, sp, high, high_2, high_3, close, atr)
                     ok2, sl2 = _match_level_short(t, def_s[t], tol_s, sp, high, high_2, high_3, close, atr)
                     if ok1 or ok2:
                         sl_wick = max(sl1 if ok1 else sl2, float(high_2[t]))
-                        st.open_trade(-1, close[t], sl_wick, atr[t], rr_target=rr_target, be_r=be_r)
+                        if st.open_trade(-1, close[t], sl_wick, atr[t], rr_target=rr_target, be_r=be_r):
+                            t_lbl = "1-bar Absorption" if (sp & 1) else ("2-bar Absorption" if ctx["abs_bear_2"][t] else "PF Big Clash")
+                            if cvd_s[t]:
+                                t_lbl += " + CVD Div"
+                            st.record_annotation(
+                                t, ctx["ts"], "Daily Profile #11", t_lbl,
+                                key_level=pvah[t] if ok1 else def_s[t],
+                                key_label="Prev VAH" if ok1 else "Delta Defense",
+                                anchor_bar=max(s, t - 20),
+                                zone={"price_low": pval[t], "price_high": pvah[t], "mid_price": ctx["prev_poc"][t], "label": "Prev RTH VA", "color": "#ef4444", "start_bar": max(s, t - 25)},
+                                bias_val=int(bias[t]),
+                            )
             sig[t] = st.pos
+    df.attrs["trade_annotations"] = st.annotations
     return sig
 
 
@@ -1999,10 +2154,16 @@ def run_model_13_bias_c_swing(
                                 )
                                 tol = 0.45 * atr[t]
                                 ok, sl_w = _match_level_long(t, val, tol, sp, low, low_2, low_3, close, atr)
-                                if ok and close[t] > ih[t]:
-                                    st.open_trade(
-                                        1, close[t], sl_w, atr[t],
-                                        rr_target=rr_target, be_r=be_r, runner_mode=runner_mode, proj_cap=pu[t],
+                                if ok and close[t] > ih[t] and st.open_trade(
+                                    1, close[t], sl_w, atr[t],
+                                    rr_target=rr_target, be_r=be_r, runner_mode=runner_mode, proj_cap=pu[t],
+                                ):
+                                    t_lbl = "1-bar Absorption" if (sp & 1) else ("Wick on Wick" if ctx["wow_bull"][t] else ("2-bar Absorption" if (sp & 2) else "1m Value Shift"))
+                                    st.record_annotation(
+                                        t, ctx["ts"], "Bias × C Swing #13", t_lbl,
+                                        key_level=val, key_label="Swing VAL", anchor_bar=sw_start,
+                                        zone={"price_low": val, "price_high": vah, "mid_price": poc, "label": "Impulse Swing VA", "color": "#22c55e", "start_bar": sw_start},
+                                        proj_level=pu[t], bias_val=int(bias[t]),
                                     )
                     else:
                         sw_start = w_start + int(np.argmax(high[w_start:t]))
@@ -2015,12 +2176,19 @@ def run_model_13_bias_c_swing(
                                 )
                                 tol = 0.45 * atr[t]
                                 ok, sl_w = _match_level_short(t, vah, tol, sp, high, high_2, high_3, close, atr)
-                                if ok and close[t] < il[t]:
-                                    st.open_trade(
-                                        -1, close[t], sl_w, atr[t],
-                                        rr_target=rr_target, be_r=be_r, runner_mode=runner_mode, proj_cap=pd_[t],
+                                if ok and close[t] < il[t] and st.open_trade(
+                                    -1, close[t], sl_w, atr[t],
+                                    rr_target=rr_target, be_r=be_r, runner_mode=runner_mode, proj_cap=pd_[t],
+                                ):
+                                    t_lbl = "1-bar Absorption" if (sp & 1) else ("Wick on Wick" if ctx["wow_bear"][t] else ("2-bar Absorption" if (sp & 2) else "1m Value Shift"))
+                                    st.record_annotation(
+                                        t, ctx["ts"], "Bias × C Swing #13", t_lbl,
+                                        key_level=vah, key_label="Swing VAH", anchor_bar=sw_start,
+                                        zone={"price_low": val, "price_high": vah, "mid_price": poc, "label": "Impulse Swing VA", "color": "#ef4444", "start_bar": sw_start},
+                                        proj_level=pd_[t], bias_val=int(bias[t]),
                                     )
             sig[t] = st.pos
+    df.attrs["trade_annotations"] = st.annotations
     return sig
 
 

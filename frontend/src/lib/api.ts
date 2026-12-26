@@ -90,6 +90,24 @@ export interface DrawdownPoint {
   drawdown_pct: number;
 }
 
+export interface TradeOverlay {
+  id?: string;
+  type: "level" | "zone" | "text";
+  label?: string;
+  color?: string;
+  source?: "strategy" | "user";
+  price?: number;
+  style?: "solid" | "dashed" | "dotted";
+  start_time?: string;
+  price_low?: number;
+  price_high?: number;
+  mid_price?: number;
+  end_time?: string;
+  time?: string;
+  text?: string;
+  position?: "aboveBar" | "belowBar";
+}
+
 export interface TradeRecord {
   entry_time: string;
   exit_time: string;
@@ -105,6 +123,9 @@ export interface TradeRecord {
   mae_r?: number;
   mfe_r?: number;
   entry_regime?: string;
+  note?: string;
+  user_note?: string;
+  overlays?: TradeOverlay[];
 }
 
 export interface MonthlyReturn {
@@ -693,4 +714,16 @@ export const api = {
     if (timeframe) qs.set("timeframe", timeframe);
     return request<TradeCandlesResponse>(`/api/strategies/${strategyId}/candles?${qs.toString()}`);
   },
+  updateTradeAnnotations: (
+    runId: string,
+    tradeIndex: number,
+    payload: { user_note?: string; overlays?: TradeOverlay[] }
+  ) =>
+    request<{ trade: TradeRecord }>(
+      `/api/runs/${runId}/trades/${tradeIndex}/annotations`,
+      {
+        method: "PATCH",
+        body: JSON.stringify(payload),
+      }
+    ),
 };
