@@ -860,9 +860,11 @@ def get_trade_candles(
     e_ns = int(pd.Timestamp(entry_time).value)
     x_ns = int(pd.Timestamp(exit_time).value) if exit_time else e_ns
 
-    e_idx = int(np.searchsorted(ts_ns, e_ns, side="left"))
+    # Use side="right" - 1 so any intraday timestamp (e.g. 04:15:21) maps to the exact containing bar (04:15:00),
+    # rather than jumping forward to the next bar (04:16:00).
+    e_idx = int(np.searchsorted(ts_ns, e_ns, side="right")) - 1
     e_idx = max(0, min(n - 1, e_idx))
-    x_idx = int(np.searchsorted(ts_ns, x_ns, side="left"))
+    x_idx = int(np.searchsorted(ts_ns, x_ns, side="right")) - 1
     x_idx = max(e_idx, min(n - 1, x_idx))
 
     before = max(10, min(300, int(bars_before)))
