@@ -103,7 +103,8 @@ def ensure_sample_data(force: bool = False) -> None:
     ]
     for sym, price, tick, vol, drift, n_bars, seed, is_crypto in specs:
         out_path = DATA_DIR / f"{sym}_1h.csv"
-        if force or not out_path.exists():
+        has_real_parquet = any(DATA_DIR.glob(f"{sym}_*.parquet"))
+        if force or (not out_path.exists() and not has_real_parquet):
             df = generate_ohlcv(sym, price, tick, vol, drift, n_bars=n_bars, seed=seed, is_crypto=is_crypto)
             df.to_csv(out_path, index=False)
             print(f"Generated {out_path} ({len(df)} bars)")

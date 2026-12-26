@@ -213,6 +213,23 @@ export interface McpInfo {
   sse_command: string;
 }
 
+export interface CandleBar {
+  time: number;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  volume: number;
+}
+
+export interface TradeCandlesResponse {
+  symbol: string;
+  timeframe: string;
+  entry_unix: number;
+  exit_unix: number;
+  candles: CandleBar[];
+}
+
 export interface BacktestProgress {
   percent: number;
   stage: string;
@@ -659,4 +676,21 @@ export const api = {
     request<{ status: string; deleted: string }>(`/api/memory/cards/${cardId}`, {
       method: "DELETE",
     }),
+  getTradeCandles: (
+    strategyId: string,
+    entryTime: string,
+    exitTime: string,
+    barsBefore = 60,
+    barsAfter = 60,
+    timeframe?: string
+  ) => {
+    const qs = new URLSearchParams({
+      entry_time: entryTime,
+      exit_time: exitTime,
+      bars_before: String(barsBefore),
+      bars_after: String(barsAfter),
+    });
+    if (timeframe) qs.set("timeframe", timeframe);
+    return request<TradeCandlesResponse>(`/api/strategies/${strategyId}/candles?${qs.toString()}`);
+  },
 };

@@ -20,6 +20,7 @@ import {
 import type { BacktestProgress, BacktestRun, Strategy } from "@/lib/api";
 import { computeQuantAnalytics } from "@/lib/quantStats";
 import { EdgeEquityChart } from "@/components/EdgeEquityChart";
+import { TradeChartModal } from "@/components/TradeChartModal";
 
 function fmtSigned(v: number | undefined, suffix = "", digits = 2): string {
   if (v === undefined || Number.isNaN(v)) return "—";
@@ -145,6 +146,7 @@ export function BacktestPanel({
   const [tab, setTab] = useState<DetailTab>("overview");
   const [editableCode, setEditableCode] = useState(strategy.current_code || "");
   const [extractingCard, setExtractingCard] = useState(false);
+  const [activeTradeIdx, setActiveTradeIdx] = useState<number | null>(null);
 
   useEffect(() => {
     setEditableCode(selectedRun?.code || strategy.current_code || "");
@@ -1143,7 +1145,12 @@ export function BacktestPanel({
                   </thead>
                   <tbody className="mono">
                     {selectedRun.trades.map((t, idx) => (
-                      <tr key={idx}>
+                      <tr
+                        key={idx}
+                        onClick={() => setActiveTradeIdx(idx)}
+                        style={{ cursor: "pointer" }}
+                        title="点击在 TradingView K 线图上查看此笔交易"
+                      >
                         <td className="text-muted">{idx + 1}</td>
                         <td>
                           <span
@@ -1289,6 +1296,16 @@ export function BacktestPanel({
           )}
         </div>
       </section>
+
+      {activeTradeIdx !== null && selectedRun && selectedRun.trades[activeTradeIdx] && (
+        <TradeChartModal
+          strategy={strategy}
+          trades={selectedRun.trades}
+          tradeIndex={activeTradeIdx}
+          onChangeIndex={(nextIdx) => setActiveTradeIdx(nextIdx)}
+          onClose={() => setActiveTradeIdx(null)}
+        />
+      )}
     </div>
   );
 }

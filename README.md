@@ -33,7 +33,7 @@ EdgeFinder 是一款面向期货与加密货币交易员的 AI 量化策略研�
 - **Binance 公开 K 线一键同步**：直接拉取加密主流币种各周期行情。
 
 ### 5. Dark Editorial 量化工作台、AI 副驾驶与研发经验记忆库
-- **策略研发详情页**：采用 **TradingView Lightweight Charts v5** 渲染双面板 Canvas（主图净值 + 基准对比 + 95% 运气带，副图水下回撤），支持 **反事实诊断 & 6 体制切片**、15 项统计矩阵、月度收益热力图与逐笔成交明细（含 `净 R` 与 `体制` 列）。
+- **策略研发详情页**：采用 **TradingView Lightweight Charts v5** 渲染双面板 Canvas（主图净值 + 基准对比 + 95% 运气带，副图水下回撤），支持 **反事实诊断 & 6 体制切片**、15 项统计矩阵、月度收益热力图与逐笔成交明细（含 `净 R` 与 `体制` 列）；**点击任意成交记录可弹出 TradingView K 线复盘图**（展示开/平仓箭头、价位虚线与成交量，支持 `1s`–`1d` 实时切换周期与键盘 `←/→` 快速翻单）。
 - **AI 策略副驾驶 + 研发经验记忆库（Research Memory）**：支持任意 OpenAI 兼容接口（OpenAI / DeepSeek / Gemini / OpenRouter / 本地模型）；支持从历史回测自动沉淀成功范式（`EDGE`）与过拟合/磨损教训（`PITFALL`）卡片，对话时按零依赖余弦相似度自动召回最相似的正反经验注入上下文，形成自我进化闭环。
 - **多策略横向对比**：基于 TradingView v5 叠加展示多策略归一化净值曲线、收益/风控指标排行与筛选对比。
 
@@ -165,8 +165,8 @@ edge-finder/
 ├── frontend/
 │   └── src/
 │       ├── app/                # Next.js 页面与 Dark Editorial 样式系统
-│       ├── components/         # StrategyHub、BacktestPanel、EdgeEquityChart、AgentChat、
-│       │                       # DataCenterView、CompareView、McpModal、ModelPicker、SettingsModal
+│       ├── components/         # StrategyHub、BacktestPanel、EdgeEquityChart、TradeChartModal、
+│       │                       # AgentChat、DataCenterView、CompareView、McpModal、ModelPicker、SettingsModal
 │       └── lib/                # API 客户端（含并发分片上传）与统计显著性计算
 ├── start.bat                   # Windows 一键启动脚本
 └── start.sh                    # macOS / Linux 一键启动脚本

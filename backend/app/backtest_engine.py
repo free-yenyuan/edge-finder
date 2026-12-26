@@ -1273,7 +1273,9 @@ def _run_vectorized_backtest(
     delta_pos = pos.astype(np.int16) - pos_prev.astype(np.int16)
     change_idx = np.flatnonzero(delta_pos != 0)
 
-    # Detect Level 2 orderbook or Level 3 MBO compiled columns for realistic bid/ask & depth execution
+    # Detect genuine Level 2 orderbook columns (bid_px_00..09 / ask_px_00..09) for depth-walk execution.
+    # Compiled MBO datasets without full L2 depth use the strategy's configured slippage so 1m/5m/1h
+    # strategies match L1 execution semantics without cross-bar (close - open) phantom slippage.
     l2_schema = detect_l2_schema(list(df.columns))
     is_mbo = detect_mbo_compiled_schema(list(df.columns))
     has_l2_book = bool(l2_schema["bid_px_cols"] and l2_schema["ask_px_cols"])
@@ -1282,38 +1284,32 @@ def _run_vectorized_backtest(
     bid_sz_arrs = [df[c].to_numpy(dtype=np.float64, copy=False) for c in l2_schema["bid_sz_cols"]]
     ask_sz_arrs = [df[c].to_numpy(dtype=np.float64, copy=False) for c in l2_schema["ask_sz_cols"]]
 
-    # If compiled MBO dataset has realistic top-of-book mbo_bid_px / mbo_ask_px (median spread < 0.25% of price),
-    # use them for execution; otherwise fall back to open/close + configured slippage so deep-book quotes never distort fills.
-    if not has_l2_book and is_mbo and "mbo_bid_px" in df.columns and "mbo_ask_px" in df.columns:
-        mbo_b = df["mbo_bid_px"].to_numpy(dtype=np.float64, copy=False)
-        mbo_a = df["mbo_ask_px"].to_numpy(dtype=np.float64, copy=False)
-        valid_q = (mbo_b > 0) & (mbo_a >= mbo_b) & ((mbo_a - mbo_b) <= close * 0.0025)
-        if np.mean(valid_q) > 0.5:
-            safe_b = np.where(valid_q, mbo_b, close)
-            safe_a = np.where(valid_q, mbo_a, close)
-            has_l2_book = True
-            bid_px_arrs = [safe_b]
-            ask_px_arrs = [safe_a]
-
     avg_spread = (
         float(np.nanmean(np.maximum(0.0, ask_px_arrs[0] - bid_px_arrs[0])))
         if has_l2_book
         else 0.0
     )
 
-    # Vectorized bar-by-bar PnL (C-speed NumPy, identical speed for L1 and 10+ depth L2!)
-    price_diff = np.empty(n, dtype=np.float64)
-    price_diff[0] = 0.0
-    price_diff[1:] = close[1:] - close[:-1]
+    # Exact two-segment open[t] mark-to-market (eliminates 2-bar delay so equity & trades reconcile to $0.00!)
+    # Segment 1 (close[t-1] -> open[t]): held with old position pos_prev[t]
+    # Segment 2 (open[t] -> close[t]):   held with new position pos[t]
+    gap_diff = np.empty(n, dtype=np.float64)
+    gap_diff[0] = 0.0
+    if n > 1:
+        gap_diff[1:] = open_p[1:] - close[:-1]
+    body_diff = close - open_p
 
-    # Precompute L2 fill prices ONCE on trade event bars (vectorized Level-1 fast path, depth-walk only when qty > sz_00)
+    # Precompute L2 fill prices & same-timestamp mid quotes ONCE on trade event bars
     fill_prices_at_change: np.ndarray | None = None
+    l2_mid_at_change: np.ndarray | None = None
     if has_l2_book and len(change_idx) > 0:
         d_ch = delta_pos[change_idx]
         is_buy = d_ch > 0
-        mid_ch = np.where(change_idx > 0, open_p[change_idx], close[change_idx])
+        fallback_mid = np.where(change_idx > 0, open_p[change_idx], close[change_idx])
         ask0_ch = ask_px_arrs[0][change_idx]
         bid0_ch = bid_px_arrs[0][change_idx]
+        valid_ba = (bid0_ch > 0) & (ask0_ch >= bid0_ch)
+        mid_ch = np.where(valid_ba, 0.5 * (bid0_ch + ask0_ch), fallback_mid)
         fill_ch = np.where(is_buy, np.where(ask0_ch > 0, ask0_ch, mid_ch), np.where(bid0_ch > 0, bid0_ch, mid_ch))
 
         if bid_sz_arrs and ask_sz_arrs and market_type == "futures":
@@ -1328,16 +1324,19 @@ def _run_vectorized_backtest(
                 else:
                     fill_ch[k_idx] = _walk_l2_book(bar_i, float(qty_ch[k_idx]), bid_px_arrs, bid_sz_arrs, float(mid_ch[k_idx]))
         fill_prices_at_change = fill_ch
+        l2_mid_at_change = mid_ch
 
     if market_type == "futures":
         contracts = max(1.0, float(int(round(position_size))))
-        bar_pnl = pos_prev.astype(np.float64) * price_diff * point_value * contracts
+        bar_pnl = (
+            pos_prev.astype(np.float64) * gap_diff
+            + pos.astype(np.float64) * body_diff
+        ) * (point_value * contracts)
         traded_contracts = np.abs(delta_pos).astype(np.float64) * contracts
-        if has_l2_book and fill_prices_at_change is not None:
+        if has_l2_book and fill_prices_at_change is not None and l2_mid_at_change is not None:
             l2_impact = np.zeros(n, dtype=np.float64)
             d_ch = delta_pos[change_idx]
-            mid_ch = np.where(change_idx > 0, open_p[change_idx], close[change_idx])
-            slip_pts = np.where(d_ch > 0, fill_prices_at_change - mid_ch, mid_ch - fill_prices_at_change)
+            slip_pts = np.where(d_ch > 0, fill_prices_at_change - l2_mid_at_change, l2_mid_at_change - fill_prices_at_change)
             l2_impact[change_idx] = np.maximum(0.0, slip_pts) * np.abs(d_ch).astype(np.float64) * contracts * point_value
             tx_cost = traded_contracts * commission + l2_impact
         else:
@@ -1346,19 +1345,26 @@ def _run_vectorized_backtest(
         equity = initial_capital + np.cumsum(net_bar_pnl)
     else:
         frac = position_size if 0 < position_size <= 1.0 else 0.95
-        bar_ret = np.empty(n, dtype=np.float64)
-        bar_ret[0] = 0.0
-        bar_ret[1:] = (close[1:] / np.maximum(close[:-1], 1e-12)) - 1.0
+        gap_ret = np.empty(n, dtype=np.float64)
+        gap_ret[0] = 0.0
+        if n > 1:
+            gap_ret[1:] = (open_p[1:] / np.maximum(close[:-1], 1e-12)) - 1.0
+        body_ret = (close / np.maximum(open_p, 1e-12)) - 1.0
+        gross_ret = (
+            (1.0 + pos_prev.astype(np.float64) * frac * gap_ret)
+            * (1.0 + pos.astype(np.float64) * frac * body_ret)
+            - 1.0
+        )
         turnover = np.abs(delta_pos).astype(np.float64) * frac
-        if has_l2_book and fill_prices_at_change is not None:
+        if has_l2_book and fill_prices_at_change is not None and l2_mid_at_change is not None:
             l2_slip_ret = np.zeros(n, dtype=np.float64)
             d_ch = delta_pos[change_idx]
-            mid_ch = np.maximum(np.where(change_idx > 0, open_p[change_idx], close[change_idx]), 1e-12)
-            slip_pct = np.where(d_ch > 0, (fill_prices_at_change - mid_ch) / mid_ch, (mid_ch - fill_prices_at_change) / mid_ch)
+            safe_mid = np.maximum(l2_mid_at_change, 1e-12)
+            slip_pct = np.where(d_ch > 0, (fill_prices_at_change - safe_mid) / safe_mid, (safe_mid - fill_prices_at_change) / safe_mid)
             l2_slip_ret[change_idx] = np.maximum(0.0, slip_pct) * np.abs(d_ch).astype(np.float64) * frac
-            strat_ret = pos_prev.astype(np.float64) * frac * bar_ret - turnover * commission - l2_slip_ret
+            strat_ret = gross_ret - turnover * commission - l2_slip_ret
         else:
-            strat_ret = pos_prev.astype(np.float64) * frac * bar_ret - turnover * (commission + slippage)
+            strat_ret = gross_ret - turnover * (commission + slippage)
         strat_ret = np.clip(strat_ret, -0.99, 10.0)
         equity = initial_capital * np.cumprod(1.0 + strat_ret)
 
@@ -1464,7 +1470,7 @@ def _run_vectorized_backtest(
 
     # Drawdown (all vectorized in NumPy; benchmark computed only on downsampled curve points to save 320MB RAM)
     first_price = float(close[0])
-    cum_max = np.maximum.accumulate(equity)
+    cum_max = np.maximum(initial_capital, np.maximum.accumulate(equity))
     dd_abs_arr = equity - cum_max
     dd_pct_arr = (dd_abs_arr / np.maximum(cum_max, 1e-12)) * 100.0
 
@@ -1489,19 +1495,28 @@ def _run_vectorized_backtest(
     daily_eq = equity[day_ends]
     daily_ts = pd.DatetimeIndex(ts_arr[day_ends])
     daily = pd.Series(daily_eq, index=daily_ts)
-    daily_ret = daily.pct_change().dropna()
+    # Include Day-0 return relative to initial_capital; futures use simple return on initial_capital
+    # (immune to negative equity sign-flip), crypto uses geometric equity return.
+    prev_daily = np.empty_like(daily_eq)
+    prev_daily[0] = initial_capital
+    if len(daily_eq) > 1:
+        prev_daily[1:] = daily_eq[:-1]
+    if market_type == "futures":
+        daily_ret_arr = (daily_eq - prev_daily) / max(initial_capital, 1e-12)
+    else:
+        daily_ret_arr = (daily_eq - prev_daily) / np.maximum(prev_daily, 1e-12)
     ann_factor = 365.0 if market_type == "crypto" else 252.0
 
-    if len(daily_ret) > 2 and float(daily_ret.std()) > 0:
-        sharpe = float((daily_ret.mean() / daily_ret.std()) * math.sqrt(ann_factor))
+    if len(daily_ret_arr) > 2 and float(np.std(daily_ret_arr, ddof=1)) > 0:
+        mean_d = float(np.mean(daily_ret_arr))
+        std_d = float(np.std(daily_ret_arr, ddof=1))
+        sharpe = float((mean_d / std_d) * math.sqrt(ann_factor))
+        # Standard institutional Sortino Ratio: RMS downside deviation over ALL days (sqrt(mean(min(0, r)^2)))
+        down_dev = math.sqrt(float(np.mean(np.minimum(daily_ret_arr, 0.0) ** 2)))
+        sortino = float((mean_d / down_dev) * math.sqrt(ann_factor)) if down_dev > 1e-12 else sharpe
     else:
         sharpe = 0.0
-
-    downside = daily_ret[daily_ret < 0]
-    if len(downside) > 1 and float(downside.std()) > 0:
-        sortino = float((daily_ret.mean() / downside.std()) * math.sqrt(ann_factor))
-    else:
-        sortino = sharpe
+        sortino = 0.0
 
     days_span = max((float(ts_ns[-1] - ts_ns[0]) / 86_400_000_000_000.0), 1.0)
     years = max(days_span / 365.25, 1.0 / 365.25)
@@ -1548,7 +1563,12 @@ def _run_vectorized_backtest(
     monthly_prev = monthly.shift(1)
     if len(monthly_prev) > 0:
         monthly_prev.iloc[0] = initial_capital
-    m_rets = ((monthly / monthly_prev) - 1.0) * 100.0
+    if market_type == "futures":
+        # Fixed-contract futures: simple return on initial_capital (sums exactly to total_return_pct, immune to negative equity)
+        m_rets = ((monthly - monthly_prev) / max(initial_capital, 1e-12)) * 100.0
+    else:
+        safe_prev = monthly_prev.where(monthly_prev > 1e-9, initial_capital)
+        m_rets = ((monthly - monthly_prev) / safe_prev) * 100.0
     monthly_returns = [
         {"month": idx.strftime("%Y-%m"), "return_pct": round(float(val), 2)}
         for idx, val in m_rets.items()
@@ -1759,7 +1779,10 @@ def compute_metrics(records, trades, initial_capital, market_type, total_bars, e
     max_dd_abs = float(df_eq["drawdown_abs"].min())
 
     daily = df_eq.set_index("ts")["equity"].resample("1D").last().dropna()
-    daily_ret = daily.pct_change().dropna()
+    if market_type == "futures":
+        daily_ret = daily.diff().dropna() / max(initial_capital, 1e-12)
+    else:
+        daily_ret = daily.pct_change().dropna()
     ann_factor = 365.0 if market_type == "crypto" else 252.0
 
     if len(daily_ret) > 2 and float(daily_ret.std()) > 0:
@@ -1804,7 +1827,11 @@ def compute_metrics(records, trades, initial_capital, market_type, total_bars, e
     monthly_prev = monthly.shift(1)
     if len(monthly_prev) > 0:
         monthly_prev.iloc[0] = initial_capital
-    m_rets = ((monthly / monthly_prev) - 1.0) * 100.0
+    if market_type == "futures":
+        m_rets = ((monthly - monthly_prev) / max(initial_capital, 1e-12)) * 100.0
+    else:
+        safe_prev = monthly_prev.where(monthly_prev > 1e-9, initial_capital)
+        m_rets = ((monthly - monthly_prev) / safe_prev) * 100.0
     monthly_returns = [
         {"month": idx.strftime("%Y-%m"), "return_pct": round(float(val), 2)}
         for idx, val in m_rets.items()

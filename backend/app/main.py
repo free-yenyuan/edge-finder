@@ -830,6 +830,89 @@ def get_backtest_job(job_id: str) -> dict[str, Any]:
     return job
 
 
+@app.get("/api/strategies/{strategy_id}/candles")
+def get_trade_candles(
+    strategy_id: str,
+    entry_time: str,
+    exit_time: str | None = None,
+    bars_before: int = 60,
+    bars_after: int = 60,
+    timeframe: str | None = None,
+) -> dict[str, Any]:
+    """Return an O(log N) OHLCV candle slice around a trade's entry/exit window for TradingView chart replay."""
+    import numpy as np
+    import pandas as pd
+
+    strat = database.get_strategy(strategy_id)
+    if not strat:
+        raise HTTPException(status_code=404, detail="策略不存在")
+
+    target_tf = (timeframe or strat["timeframe"]).strip().lower()
+    try:
+        df = data_loader.load_market_data(strat["symbol"], target_tf)
+    except (FileNotFoundError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    n = len(df)
+    if n == 0:
+        raise HTTPException(status_code=404, detail="行情数据为空")
+
+    ts_ns = df["timestamp"].to_numpy(dtype="datetime64[ns]", copy=False).astype(np.int64, copy=False)
+    e_ns = int(pd.Timestamp(entry_time).value)
+    x_ns = int(pd.Timestamp(exit_time).value) if exit_time else e_ns
+
+    e_idx = int(np.searchsorted(ts_ns, e_ns, side="left"))
+    e_idx = max(0, min(n - 1, e_idx))
+    x_idx = int(np.searchsorted(ts_ns, x_ns, side="left"))
+    x_idx = max(e_idx, min(n - 1, x_idx))
+
+    before = max(10, min(300, int(bars_before)))
+    after = max(10, min(300, int(bars_after)))
+    start_i = max(0, e_idx - before)
+    end_i = min(n, x_idx + after + 1)
+
+    # Cap total returned candles to <= 1500 so long-held 1s trades render smoothly at 60fps
+    span = end_i - start_i
+    if span > 1500:
+        step = max(1, span // 1200)
+        idx_arr = np.unique(
+            np.concatenate([np.arange(start_i, end_i, step), np.array([e_idx, x_idx, end_i - 1])])
+        )
+        idx_arr = idx_arr[(idx_arr >= start_i) & (idx_arr < end_i)]
+    else:
+        idx_arr = np.arange(start_i, end_i, dtype=np.int64)
+
+    sub_ts = (ts_ns[idx_arr] // 1_000_000_000).astype(np.int64)
+    sub_o = df["open"].to_numpy(dtype=np.float64, copy=False)[idx_arr]
+    sub_h = df["high"].to_numpy(dtype=np.float64, copy=False)[idx_arr]
+    sub_l = df["low"].to_numpy(dtype=np.float64, copy=False)[idx_arr]
+    sub_c = df["close"].to_numpy(dtype=np.float64, copy=False)[idx_arr]
+    sub_v = df["volume"].to_numpy(dtype=np.float64, copy=False)[idx_arr]
+
+    candles: list[dict[str, Any]] = []
+    last_t = -1
+    for i in range(len(sub_ts)):
+        t_sec = int(sub_ts[i])
+        if t_sec <= last_t:
+            continue
+        last_t = t_sec
+        candles.append({
+            "time": t_sec,
+            "open": round(float(sub_o[i]), 4),
+            "high": round(float(sub_h[i]), 4),
+            "low": round(float(sub_l[i]), 4),
+            "close": round(float(sub_c[i]), 4),
+            "volume": round(float(sub_v[i]), 4),
+        })
+
+    return {
+        "symbol": strat["symbol"],
+        "timeframe": target_tf,
+        "entry_unix": int(ts_ns[e_idx] // 1_000_000_000),
+        "exit_unix": int(ts_ns[x_idx] // 1_000_000_000),
+        "candles": candles,
+    }
+
+
 @app.post("/api/strategies/{strategy_id}/chat")
 async def chat_with_agent(strategy_id: str, req: ChatRequest) -> dict[str, Any]:
     strat = database.get_strategy(strategy_id)
