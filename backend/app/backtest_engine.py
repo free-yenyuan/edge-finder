@@ -1218,6 +1218,11 @@ def _run_vectorized_backtest(
         "compute_volume_profile_features": compute_volume_profile_features,
         "compute_options_features": compute_options_features,
     }
+    # Ensure repo root is on sys.path so strategies importing `backend.app.*` work even when uvicorn runs from `backend/`
+    _repo_root = str(Path(__file__).resolve().parents[2])
+    if _repo_root not in sys.path:
+        sys.path.insert(0, _repo_root)
+
     exec(compile(code, "<strategy.py>", "exec"), namespace)
 
     gen_fn = namespace.get("generate_signals")

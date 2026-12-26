@@ -29,7 +29,7 @@ import math
 import numpy as np
 import pandas as pd
 
-from backend.app.backtest_engine import compute_mbo_features
+from .backtest_engine import compute_mbo_features
 
 
 # ---------------------------------------------------------------------------
