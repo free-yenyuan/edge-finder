@@ -1,44 +1,45 @@
 # EdgeFinder — AI 量化策略研发与极速回测工作台
 
-EdgeFinder 是一款面向期货与加密货币交易员的 AI 量化策略研发与回测平台，内置 **200x 极速 NumPy 向量化引擎**、**IS / OOS / FULL 三步防过拟合验证体系**、**Level 1 / Level 2 (10 档+) / Level 3 (MBO 逐笔委托)** 全层级行情支持、**TradingView v5 专业图表** 以及 **MCP Server** 外部 Agent 接入能力。
+EdgeFinder 是一款面向期货与加密货币交易员的 AI 量化策略研发与回测平台，内置 **200x 极速 NumPy 向量化引擎（支持 4,000 万+ 行 1s MBO 回测与实时进度条）**、**IS / OOS / FULL 三步防过拟合验证**、**净 R 反事实复盘与 R² 6 体制切片**、**策略研发经验记忆库（RAG 自我进化）**、**L1 / L2 / L3 MBO / Volume Profile / OPT 期权雷达**、**TradingView v5 专业图表** 以及 **MCP Server** 外部 Agent 接入能力。
 
 ---
 
 ## 核心特性
 
-### 1. 200x 极速回测引擎（FastVector + Backtrader 双引擎）
-- **FastVector 纯 NumPy 向量化引擎**：通过编写 `generate_signals(df)` 返回 `{-1, 0, 1}` 信号数组（支持自定义手数、动态止盈止损与盘口撮合），相比传统事件驱动回测提速约 **200 倍**——380 万行 1m 期货数据回测 `< 1s`，39 万行 1s MBO 数据回测 `~100ms`。
+### 1. 极速回测引擎（FastVector + Backtrader 双引擎 & 实时进度条）
+- **FastVector 纯 NumPy 向量化引擎**：通过编写 `generate_signals(df)` 返回 `{-1, 0, 1}` 信号数组（支持自定义手数、动态止盈止损与盘口撮合），相比传统事件驱动回测提速约 **200 倍**——380 万行 1m 数据 `< 1s`，**4,056 万行（2 年）1s MBO 全量回测仅 `~3.9s`（IS 70% 仅 `~2.8s`）**。
+- **实时分阶段回测进度条**：异步回测通道实时反馈行情加载、样本切分、信号生成、盘口撮合、体制与反事实诊断等阶段进度与耗时。
 - **Backtrader 完整兼容**：保留独立子进程沙箱执行 `class UserStrategy(bt.Strategy)` 的能力，兼容既有 Backtrader 策略代码。
 - **内置多市场合约规格**：原生支持 CME 期货（`ES` / `NQ` / `GC`，含合约乘数、点值、固定手续费与滑点）、波动率指数（`VIX`）及加密货币（`BTCUSDT` / `ETHUSDT` / `SOLUSDT`，按比例手续费与滑点）。
 
-### 2. 三步防过拟合验证流水线（IS → OOS → FULL）
-- **Step 1 · IS 样本内研发**：在训练集上迭代策略逻辑与参数，支持 `70/30`、`75/25`、`80/20` 切分比例。
-- **Step 2 · OOS 样本外盲测**：在保留的未见数据上独立验证泛化能力，自动检测过拟合风险。
-- **Step 3 · FULL 全样本复盘**：在 100% 全量历史数据上输出完整净值曲线与成交明细。
-- **统计显著性裁决**：基于 t-statistic、期望收益、达标交易门槛与 95% 随机运气置信带给出 `Edge Proven` 统计裁决，所有历史版本持久化存储于 SQLite，不再重复跑测。
+### 2. 三步防过拟合验证 + 净 R 反事实复盘 & 6 体制切片
+- **IS → OOS → FULL 三步验证**：支持 `70/30`、`75/25`、`80/20` 切分，基于 t-statistic、期望收益、达标交易门槛与 95% 随机运气置信带给出 `Edge Proven` 统计裁决，所有历史版本持久化存储于 SQLite。
+- **净 R 结算与反事实复盘诊断（Counterfactual Review）**：自动计算每笔交易的净 R 倍数（1R = 1.5×ATR）、`MAE / MFE`、利润捕获率，并回放平仓后行情诊断**扫损反转率**、**追高/杀跌被套率**与**提前止盈错失 R**，支持一键将诊断结论发给 AI 副驾驶定向优化。
+- **周期自适应 6 市场体制切片（R² + 对数波动率）**：采用严格零未来函数的标准 Wilder True Range、尺度无关滚动线性回归 $R^2$、Donchian 防抖结构与对数波动率 Z-Score，将行情切分为 **强单边上涨 / 震荡偏多 / 低波窄幅盘整 / 高波宽幅震荡 / 震荡偏空 / 强单边下跌** 6 种体制，清晰识别策略的盈利体制与磨损体制。
 
-### 3. 全层级行情数据：L1 / 跨品种 / L2 深度 / L3 MBO 逐笔委托
-- **跨品种无未来函数信号**：内置 `align_symbol(df, 'VIX')` 与 `load_symbol('VIX')` 零前瞻时间对齐助手，支持跨标的共振过滤（如 NQ 策略结合 VIX 波动率体制）。
-- **Level 2 深度盘口（10 档+）**：内置 C 级速率 `compute_l2_features(df, levels=10)` 提取盘口失衡/价差/深度斜率等微结构特征，并在回测撮合中执行真实深度吃单（Depth-Walk Execution），保持与 L1 相当的向量化速度。
+### 3. 全层级微观结构数据：L1 / L2 / L3 MBO / Volume Profile / OPT 期权雷达
+- **跨品种无未来函数信号**：内置 `align_symbol(df, 'VIX')` 与 `load_symbol('VIX')` 零前瞻时间对齐助手。
+- **Volume Profile 成交量分布（零未来函数）**：内置 `compute_volume_profile_features(df, window=240, bins=24)`，输出 `vp_poc`、`vp_vah`、`vp_val`、`vp_hvn_dist`、`vp_in_va`、`vp_acceptance`（价值区突破接受）与 `vp_rejection`（假突破拒绝）。
+- **Level 2 深度盘口（10 档+）**：内置 C 级速率 `compute_l2_features(df, levels=10)`，除盘口失衡/价差/微价格外，新增多档 `dynamic_ofi_5` 与 `ask_refill_score` / `bid_refill_score` 动态补墙评分，并在撮合中执行真实深度吃单（Depth-Walk Execution）。
 - **Level 3 MBO（Market-By-Order）逐笔委托流**：
-  - **流式编译引擎**：100 万行分批流式编译（恒定约 200MB 内存，吞吐 `3.1–3.6M 行/秒`），支持 `.parquet` / `.csv` / `.csv.gz`。自动识别 Databento `1e-9` 定点价、过滤跨期价差合约并锁定主力合约、分离主动成交（`action=='T'`）与被动成交（`action=='F'`），编译为高频 1s MBO 因子表。
-  - **开箱即用 MBO 因子**：策略内调用 `compute_mbo_features(df)` 即可直接获取 `mbo_ofi`（订单流失衡）、`mbo_delta`、`mbo_cvd`、`mbo_cancel_ratio`、`mbo_add_imbalance`、`mbo_cancel_imbalance`、`mbo_aggressor_ratio`、`mbo_intensity`、`mbo_spread` 等微结构指标。
+  - **54.7M 行/秒多核流式编译引擎**：采用零拷贝 `uint8` ASCII 字节视图 + 单遍 6 通道 `np.bincount` + 12 线程低内存流式并行编译（兼容 Databento `GLBX.MDP3` 的 `contract` / `symbol` 列、自动剔除跨期价差与 `F_SNAPSHOT` 快照行、递归跳过 `_` 辅助目录、按真实成交构建 OHLC 杜绝远价挂单污染）。实测 **8.1 亿行（整月）仅 `~14.8s`**，**128 亿行（2 年 499 天）仅 `~3.9 分钟`**。
+  - **开箱即用 12 维 MBO 因子（4,000 万+ 行零拷贝惰性计算）**：调用 `compute_mbo_features(df)` 即可获取 `mbo_ofi`、`mbo_delta`、`mbo_cvd`、`mbo_cancel_ratio`、`mbo_add_imbalance`、`mbo_cancel_imbalance`、`mbo_aggressor_ratio`、`mbo_intensity`、`mbo_spread`，以及新增的 `mbo_absorption`（主动买/卖吸收）、`mbo_wall_refill`（冰山补墙）与 `mbo_spoof_pressure`（假墙撤单异动）。
+- **OPT 期权微结构雷达**：自动识别 `OPT` 层级数据集（含 `atm_iv`、`iv_near`、`iv_far`、`rr25`、`call_wall`、`put_wall`、`net_gamma`），调用 `compute_options_features(df, 'BTCOPT')` 零前瞻获取 `opt_atm_iv`、`opt_iv_term_slope`、`opt_rr25`、`opt_call_wall_dist`、`opt_put_wall_dist`、`opt_gamma_regime`。
 
-### 4. 本地数据中心与 4GB+/天 超大文件入库
-- **7 周期覆盖率矩阵 & 自动周期聚合**：直观展示 `1s / 1m / 5m / 15m / 1h / 4h / 1d` 数据区间、数据层级徽标（`L2` / `MBO·L3`）与时间缺口诊断；低周期数据自动聚合为高周期供回测使用。
-- **16MB×4 并发分片上传**：前端分片直传 FastAPI 后端（绕过代理瓶颈），后端零拷贝 offset 写入并转入异步后台编译任务，界面实时展示上传速率（MB/s）与编译进度（行/秒）。
-- **本地直读（零拷贝）**：针对 4GB+/天 的多日 MBO 数据或本地大文件夹，支持直接粘贴磁盘路径原地流式编译，并支持**追加合并**（按日增量拼接）与**覆盖替换**。
+### 4. 本地数据中心与 100GB+ 超大数据集极速入库
+- **O(1) 秒开数据目录**：超大 Parquet 直接读取文件脚统计信息，含 4,056 万行 1.15GB MBO 文件时首页初始化仅 `~69ms`。
+- **7 周期覆盖率矩阵 & 自动周期聚合**：直观展示 `1s / 1m / 5m / 15m / 1h / 4h / 1d` 数据区间、数据层级徽标（`L2` / `MBO·L3` / `OPT`）与纯 NumPy 缺口诊断。
+- **16MB×4 并发分片上传 & 本地直读（零拷贝）**：支持直接粘贴磁盘目录路径（如 100GB 级多月 MBO 根目录）原地多核流式编译，单次合并落盘。
 - **Binance 公开 K 线一键同步**：直接拉取加密主流币种各周期行情。
 
-### 5. Dark Editorial 量化工作台 & AI 策略副驾驶
-- **策略总览 Hub**：一屏总览所有策略的最新收益、夏普、最大回撤、样本状态与迷你净值预览。
-- **策略研发详情页**：采用 **TradingView Lightweight Charts v5** 渲染双面板 Canvas（主图净值 + 基准对比 + 95% 运气带，副图水下回撤），支持 `% / $` 切换、15 项统计矩阵、月度收益热力图与逐笔成交明细。
-- **可拖拽调宽 AI 策略副驾驶**：接入任意 OpenAI 兼容接口（OpenAI / DeepSeek / Gemini / OpenRouter / 本地模型），自动拉取模型列表下拉选择，支持 Markdown 渲染、一键写代码并回测、报错自动诊断修复；未配置 API Key 时内置演示模式。
+### 5. Dark Editorial 量化工作台、AI 副驾驶与研发经验记忆库
+- **策略研发详情页**：采用 **TradingView Lightweight Charts v5** 渲染双面板 Canvas（主图净值 + 基准对比 + 95% 运气带，副图水下回撤），支持 **反事实诊断 & 6 体制切片**、15 项统计矩阵、月度收益热力图与逐笔成交明细（含 `净 R` 与 `体制` 列）。
+- **AI 策略副驾驶 + 研发经验记忆库（Research Memory）**：支持任意 OpenAI 兼容接口（OpenAI / DeepSeek / Gemini / OpenRouter / 本地模型）；支持从历史回测自动沉淀成功范式（`EDGE`）与过拟合/磨损教训（`PITFALL`）卡片，对话时按零依赖余弦相似度自动召回最相似的正反经验注入上下文，形成自我进化闭环。
 - **多策略横向对比**：基于 TradingView v5 叠加展示多策略归一化净值曲线、收益/风控指标排行与筛选对比。
 
 ### 6. MCP Server（外部 Agent / Harness 集成）
 - 内置符合 Model Context Protocol 标准的 MCP Server（支持 `stdio` / `streamable-http` / `sse`），顶部导航栏可直接查看连接状态与配置代码。
-- 暴露工具：`list_datasets`、`sync_binance_data`、`list_strategies`、`get_strategy`、`create_strategy`、`delete_strategy`、`run_backtest`、`run_three_step_validation`、`compare_strategies`、`chat_with_agent`。
+- 暴露 12 个工具：`list_datasets`、`sync_binance_data`、`list_strategies`、`get_strategy`、`create_strategy`、`delete_strategy`、`run_backtest`、`run_three_step_validation`、`compare_strategies`、`chat_with_agent`、`search_experience_cards`、`save_experience_card`。
 
 ---
 
@@ -92,12 +93,18 @@ def generate_signals(df: pd.DataFrame) -> np.ndarray:
     # 1. 跨品种信号示例（零未来函数对齐 VIX）
     # vix = align_symbol(df, "VIX")
 
-    # 2. Level 2 10档盘口特征示例
+    # 2. Volume Profile 成交量分布示例（POC / VAH / VAL / Acceptance / Rejection）
+    # vp = compute_volume_profile_features(df, window=240, bins=24)
+
+    # 3. Level 2 10档盘口特征示例（含动态 OFI 与补墙评分）
     # l2 = compute_l2_features(df, levels=10)
 
-    # 3. Level 3 MBO 订单流特征示例
+    # 4. Level 3 MBO 订单流特征示例（4,000万+行零拷贝惰性计算，含吸收/冰山补墙/假墙）
     # mbo = compute_mbo_features(df)
     # ofi = mbo["mbo_ofi"]
+
+    # 5. OPT 期权微结构雷达示例（ATM IV / 期限结构 / RR25 / Call & Put Wall / Gamma）
+    # opt = compute_options_features(df, "BTCOPT")
 
     fast = df["close"].rolling(10).mean()
     slow = df["close"].rolling(30).mean()
@@ -120,7 +127,8 @@ def generate_signals(df: pd.DataFrame) -> np.ndarray:
 3. **支持列名**（大小写不敏感）：
    - **L1 OHLCV**：`timestamp`（或 `datetime` / `date` / `time`）、`open`、`high`、`low`、`close`、`volume`
    - **L2 深度**：额外包含 `bid_px_00..09` / `ask_px_00..09`、`bid_sz_00..09` / `ask_sz_00..09`（兼容常见交易所命名）
-   - **L3 MBO**：Databento 等标准逐笔委托表（含 `ts_event`、`action`、`side`、`price`、`size`、`symbol`/`instrument_id`）
+   - **L3 MBO**：Databento 等标准逐笔委托表（含 `ts_event`、`action`、`side`、`price`、`size`、`contract`/`symbol`/`instrument_id`、`flags`）
+   - **OPT 期权雷达**：包含 `atm_iv`、`iv_near`、`iv_far`、`rr25`、`call_wall`、`put_wall`、`net_gamma`/`gex` 等期权微结构列
 
 ---
 
@@ -145,12 +153,13 @@ cd backend
 edge-finder/
 ├── backend/
 │   ├── app/
-│   │   ├── main.py             # FastAPI 接口、分片上传、本地直读与异步编译任务
-│   │   ├── backtest_engine.py  # FastVector 200x NumPy 引擎、L2/MBO 撮合与 Backtrader 兼容层
-│   │   ├── data_loader.py      # 多周期聚合、缺口诊断、L2 识别、MBO 流式编译与 Binance 同步
-│   │   ├── agent.py            # OpenAI 兼容 AI 策略副驾驶与自动修错
-│   │   ├── mcp_server.py       # MCP Server（10 个量化研发与回测工具）
-│   │   ├── database.py         # SQLite 持久化（策略、版本、对话、配置）
+│   │   ├── main.py             # FastAPI 接口、异步回测进度、分片上传、本地直读与经验卡 API
+│   │   ├── backtest_engine.py  # FastVector 极速引擎、VP/L2/MBO/OPT 特征、R² 6体制与反事实复盘
+│   │   ├── data_loader.py      # O(1) Parquet 元数据、54.7M/s 多核 MBO 编译、OPT 识别与 Binance 同步
+│   │   ├── memory.py           # 零依赖策略研发经验记忆库（经验卡自动沉淀与余弦相似度召回）
+│   │   ├── agent.py            # OpenAI 兼容 AI 策略副驾驶（自动注入反事实诊断与经验卡）
+│   │   ├── mcp_server.py       # MCP Server（12 个量化研发、回测与经验记忆工具）
+│   │   ├── database.py         # SQLite 持久化（策略、版本、对话、配置、经验卡）
 │   │   └── models.py           # Pydantic 数据模型
 │   └── scripts/                # 示例数据生成脚本
 ├── frontend/
