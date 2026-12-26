@@ -4,14 +4,16 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowDown,
   ArrowRight,
+  BookOpen,
   Check,
   Copy,
   CornerDownLeft,
   PanelRightClose,
   Sparkles,
+  Trash2,
   Zap,
 } from "lucide-react";
-import type { BacktestRun, ChatMessage, Strategy } from "@/lib/api";
+import { api, type BacktestRun, type ChatMessage, type ExperienceCard, type Strategy } from "@/lib/api";
 
 function stripCodeBlocks(text: string): string {
   return text
@@ -200,6 +202,7 @@ export function AgentChat({
   selectedRunId,
   sending,
   isRatio = 0.7,
+  memoryRefreshKey = 0,
   onSend,
   onSelectRun,
   onCloseCopilot,
@@ -210,6 +213,7 @@ export function AgentChat({
   selectedRunId: string | null;
   sending: boolean;
   isRatio?: number;
+  memoryRefreshKey?: number;
   onSend: (msg: string, autoBacktest?: boolean) => void;
   onSelectRun: (runId: string) => void;
   onCloseCopilot: () => void;
@@ -218,6 +222,21 @@ export function AgentChat({
   const [autoBacktest, setAutoBacktest] = useState(true);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [showScrollBtn, setShowScrollBtn] = useState(false);
+  const [showMemory, setShowMemory] = useState(false);
+  const [memoryCards, setMemoryCards] = useState<ExperienceCard[]>([]);
+
+  useEffect(() => {
+    let active = true;
+    api
+      .listExperienceCards()
+      .then((cards) => {
+        if (active) setMemoryCards(cards);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [strategy.id, memoryRefreshKey]);
 
   const listRef = useRef<HTMLDivElement | null>(null);
   const endRef = useRef<HTMLDivElement | null>(null);
@@ -327,17 +346,117 @@ export function AgentChat({
           <span className="oos-mode-pill is mono">IS {isPct}%</span>
         </div>
 
-        <button
-          type="button"
-          className="btn-ghost"
-          onClick={onCloseCopilot}
-          title="收起 AI 副驾驶"
-          aria-label="收起 AI 副驾驶"
-          style={{ padding: 5 }}
-        >
-          <PanelRightClose size={15} />
-        </button>
+        <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
+          <button
+            type="button"
+            className="btn-ghost"
+            onClick={() => setShowMemory((v) => !v)}
+            title="查看/管理策略研发经验记忆库（自动按相似度注入 AI 上下文）"
+            style={{
+              padding: "3px 7px",
+              fontSize: 11.5,
+              display: "inline-flex",
+              alignItems: "center",
+              gap: 4,
+              color: showMemory ? "var(--emerald)" : undefined,
+            }}
+          >
+            <BookOpen size={13} />
+            <span className="mono">{memoryCards.length}</span>
+          </button>
+          <button
+            type="button"
+            className="btn-ghost"
+            onClick={onCloseCopilot}
+            title="收起 AI 副驾驶"
+            aria-label="收起 AI 副驾驶"
+            style={{ padding: 5 }}
+          >
+            <PanelRightClose size={15} />
+          </button>
+        </div>
       </header>
+
+      {/* Collapsible Research Experience Memory Drawer */}
+      {showMemory && (
+        <div
+          style={{
+            borderBottom: "1px solid var(--border-subtle)",
+            background: "rgba(255,255,255,0.02)",
+            padding: "10px 12px",
+            maxHeight: 240,
+            overflowY: "auto",
+            display: "flex",
+            flexDirection: "column",
+            gap: 8,
+          }}
+        >
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+            <span className="mono text-muted" style={{ fontSize: 10.5, letterSpacing: "0.05em" }}>
+              RESEARCH MEMORY · 经验卡片库 ({memoryCards.length})
+            </span>
+            <span className="text-muted" style={{ fontSize: 10.5 }}>
+              对话时自动按相似度注入
+            </span>
+          </div>
+          {memoryCards.length === 0 ? (
+            <div className="text-muted" style={{ fontSize: 12, padding: "6px 0" }}>
+              暂无经验卡。可在左侧「反事实诊断」点击「沉淀为经验卡」，将本次成功范式或踩坑教训纳入记忆库。
+            </div>
+          ) : (
+            memoryCards.map((c) => (
+              <div
+                key={c.id}
+                style={{
+                  border: "1px solid var(--border-subtle)",
+                  borderRadius: 6,
+                  padding: "7px 9px",
+                  fontSize: 11.5,
+                  background: "var(--bg-surface)",
+                }}
+              >
+                <div style={{ display: "flex", justifyContent: "space-between", gap: 6, alignItems: "center" }}>
+                  <div style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0 }}>
+                    <span
+                      className={`badge mono ${
+                        c.outcome === "edge_proven" ? "badge-futures" : "badge-crypto"
+                      }`}
+                      style={{ fontSize: 10, padding: "1px 5px" }}
+                    >
+                      {c.outcome === "edge_proven" ? "EDGE" : "PITFALL"}
+                    </span>
+                    <strong
+                      style={{
+                        overflow: "hidden",
+                        textOverflow: "ellipsis",
+                        whiteSpace: "nowrap",
+                      }}
+                      title={c.title}
+                    >
+                      {c.title}
+                    </strong>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn-ghost"
+                    style={{ padding: 2 }}
+                    title="删除此经验卡"
+                    onClick={async () => {
+                      await api.deleteExperienceCard(c.id);
+                      setMemoryCards((prev) => prev.filter((item) => item.id !== c.id));
+                    }}
+                  >
+                    <Trash2 size={11} />
+                  </button>
+                </div>
+                <div className="text-muted" style={{ marginTop: 4, lineHeight: 1.45 }}>
+                  {c.lesson}
+                </div>
+              </div>
+            ))
+          )}
+        </div>
+      )}
 
       {/* Editorial Thread Stream */}
       <div className="cp-thread-wrap">

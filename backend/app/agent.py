@@ -19,8 +19,10 @@ SYSTEM_PROMPT = """你是一位资深的量化交易研究员与高性能策略�
   ```python
   vix = align_symbol(df, "VIX")  # 自动用 merge_asof(backward) 对齐到 df，日线对齐日内时自动滞后1日防未来函数，返回 vix_open/vix_high/vix_low/vix_close/vix_volume
   ```
-- **Level 2 盘口深度回测支持（10 档+，与 L1 同速）**：当行情包含 L2 盘口列（如 `bid_px_00..09`, `ask_px_00..09`, `bid_sz_00..09`, `ask_sz_00..09` 或 `bid1..10`）时，引擎会自动按真实买卖盘深度撮合，并在命名空间中注入 C 级向量化函数 `compute_l2_features(df, levels=10)`，直接返回 `mid / spread / microprice / obi_1 / obi_5 / obi_10 / obi_k / ofi_1 / bid_depth / ask_depth / book_pressure`。
-- **Level 3 MBO (Market-By-Order) 逐笔订单流回测支持（与 L1 同速）**：上传的 MBO 原始逐笔数据会在入库时流式编译为目标周期的 14 维订单流特征列（`mbo_add_bid_vol`, `mbo_add_ask_vol`, `mbo_cancel_bid_vol`, `mbo_cancel_ask_vol`, `mbo_trade_buy_vol`, `mbo_trade_sell_vol`, `mbo_ofi`, `mbo_delta`, `mbo_cancel_ratio`, `mbo_bid_px`, `mbo_ask_px` 等）。命名空间已注入 C 级向量化函数 `compute_mbo_features(df)`，直接返回 `mbo_ofi / mbo_delta / mbo_cvd / mbo_cancel_ratio / mbo_add_imbalance / mbo_cancel_imbalance / mbo_aggressor_ratio / mbo_intensity / mbo_spread`。
+- **Level 2 盘口深度回测支持（10 档+，与 L1 同速）**：当行情包含 L2 盘口列（如 `bid_px_00..09`, `ask_px_00..09`, `bid_sz_00..09`, `ask_sz_00..09` 或 `bid1..10`）时，引擎会自动按真实买卖盘深度撮合，并在命名空间中注入 C 级向量化函数 `compute_l2_features(df, levels=10)`，直接返回 `mid / spread / microprice / obi_1 / obi_5 / obi_10 / obi_k / ofi_1 / dynamic_ofi_5 / bid_depth / ask_depth / book_pressure / ask_refill_score / bid_refill_score`。
+- **Level 3 MBO (Market-By-Order) 逐笔订单流回测支持（与 L1 同速）**：上传的 MBO 原始逐笔数据会在入库时流式编译为目标周期的 14 维订单流特征列（`mbo_add_bid_vol`, `mbo_add_ask_vol`, `mbo_cancel_bid_vol`, `mbo_cancel_ask_vol`, `mbo_trade_buy_vol`, `mbo_trade_sell_vol`, `mbo_ofi`, `mbo_delta`, `mbo_cancel_ratio`, `mbo_bid_px`, `mbo_ask_px` 等）。命名空间已注入 C 级向量化函数 `compute_mbo_features(df)`，直接返回 `mbo_ofi / mbo_delta / mbo_cvd / mbo_cancel_ratio / mbo_add_imbalance / mbo_cancel_imbalance / mbo_aggressor_ratio / mbo_intensity / mbo_spread / mbo_absorption / mbo_wall_refill / mbo_spoof_pressure`。
+- **Volume Profile 成交量分布（零未来函数）**：全局命名空间已注入 `compute_volume_profile_features(df, window=240, bins=24, value_area_pct=0.70)`，直接返回 `vp_poc / vp_vah / vp_val / vp_hvn_dist / vp_in_va / vp_acceptance / vp_rejection`，可用于识别关键支撑阻力、价值区突破接受（Acceptance）与假突破拒绝（Rejection）。
+- **期权微结构雷达（零未来函数）**：当本地存在期权数据（`OPT` 层级，如 `BTCOPT`）时，可调用 `compute_options_features(df, opt_symbol)` 获取 `opt_atm_iv / opt_iv_term_slope / opt_rr25 / opt_call_wall_dist / opt_put_wall_dist / opt_gamma_regime` 进行波动率体制与期权阻力墙过滤。
 - 避免未来函数，所有指标与开盘区间均仅使用当前及历史 K 线。
 """
 
@@ -313,6 +315,30 @@ async def generate_strategy_response(
             f"胜率 {latest_metrics.get('win_rate_pct')}%, 盈亏比(PF) {latest_metrics.get('profit_factor')}, "
             f"交易次数 {latest_metrics.get('total_trades')}。"
         )
+        diag = latest_metrics.get("diagnostics")
+        if isinstance(diag, dict):
+            weaknesses = diag.get("weakness_summary") or []
+            context_lines.append(
+                f"反事实复盘诊断: 净R {diag.get('net_r_total')}R (期望 {diag.get('expectancy_r')}R), "
+                f"扫损反转率 {diag.get('stop_hunt_rate_pct')}%, 追高被套率 {diag.get('breakout_trap_rate_pct')}%, "
+                f"提前止盈错失 +{diag.get('premature_exit_r')}R。"
+                + (" 主要诊断: " + " | ".join(weaknesses[:3]) if weaknesses else "")
+            )
+
+    # Retrieve similar historical winning & pitfall experience cards from Research Memory
+    try:
+        from . import memory
+
+        retrieved = memory.retrieve_similar_cards(
+            query_text=f"{strategy.get('name', '')} {user_message}",
+            symbol=strategy.get("symbol"),
+            timeframe=strategy.get("timeframe"),
+        )
+        mem_block = memory.format_memory_prompt_block(retrieved)
+        if mem_block:
+            context_lines.append(mem_block)
+    except Exception:
+        pass
 
     messages: list[dict[str, str]] = [
         {"role": "system", "content": SYSTEM_PROMPT + "\n\n---\n" + "\n".join(context_lines)}

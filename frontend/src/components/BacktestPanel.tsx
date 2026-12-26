@@ -5,16 +5,19 @@ import {
   Activity,
   ArrowLeft,
   ArrowRight,
+  BookmarkPlus,
   Code2,
   Grid3X3,
   History,
   ListOrdered,
+  Microscope,
   PanelRightOpen,
   Play,
   RotateCcw,
+  Sparkles,
   Trash2,
 } from "lucide-react";
-import type { BacktestRun, Strategy } from "@/lib/api";
+import type { BacktestProgress, BacktestRun, Strategy } from "@/lib/api";
 import { computeQuantAnalytics } from "@/lib/quantStats";
 import { EdgeEquityChart } from "@/components/EdgeEquityChart";
 
@@ -100,7 +103,7 @@ function CellBarChart({ values }: { values: number[] }) {
   );
 }
 
-type DetailTab = "overview" | "matrix" | "trades" | "code" | "history";
+type DetailTab = "overview" | "diagnostics" | "matrix" | "trades" | "code" | "history";
 
 export function BacktestPanel({
   strategy,
@@ -108,6 +111,7 @@ export function BacktestPanel({
   runs,
   selectedRun,
   runningManual,
+  backtestProgress,
   isRatio,
   copilotOpen,
   onBackToHub,
@@ -117,12 +121,15 @@ export function BacktestPanel({
   onChangeIsRatio,
   onSelectRun,
   onRunManualCode,
+  onSendDiagnosticsToAI,
+  onExtractExperienceCard,
 }: {
   strategy: Strategy;
   strategies: Strategy[];
   runs: BacktestRun[];
   selectedRun: BacktestRun | null;
   runningManual: boolean;
+  backtestProgress?: BacktestProgress | null;
   isRatio: number;
   copilotOpen: boolean;
   onBackToHub: () => void;
@@ -132,9 +139,12 @@ export function BacktestPanel({
   onChangeIsRatio: (ratio: number) => void;
   onSelectRun: (runId: string) => void;
   onRunManualCode: (code: string, splitMode?: "is" | "oos" | "full", overrideRatio?: number) => void;
+  onSendDiagnosticsToAI?: (prompt: string) => void;
+  onExtractExperienceCard?: () => Promise<void> | void;
 }) {
   const [tab, setTab] = useState<DetailTab>("overview");
   const [editableCode, setEditableCode] = useState(strategy.current_code || "");
+  const [extractingCard, setExtractingCard] = useState(false);
 
   useEffect(() => {
     setEditableCode(selectedRun?.code || strategy.current_code || "");
@@ -238,6 +248,18 @@ export function BacktestPanel({
             <div className="sd-nav-text">
               <span>总览与裁决</span>
               <small>显著性检验与净值曲线</small>
+            </div>
+          </button>
+
+          <button
+            type="button"
+            className={`sd-nav-item ${tab === "diagnostics" ? "active" : ""}`}
+            onClick={() => setTab("diagnostics")}
+          >
+            <Microscope size={15} />
+            <div className="sd-nav-text">
+              <span>反事实诊断</span>
+              <small>净R · 体制切片 · 扫损率</small>
             </div>
           </button>
 
@@ -480,6 +502,56 @@ export function BacktestPanel({
             )}
           </div>
         </header>
+
+        {/* Live Backtest Progress Bar */}
+        {runningManual && (
+          <div
+            style={{
+              padding: "8px 18px",
+              borderBottom: "1px solid var(--border-subtle)",
+              background: "rgba(16, 185, 129, 0.05)",
+              display: "flex",
+              flexDirection: "column",
+              gap: 6,
+            }}
+          >
+            <div
+              className="mono"
+              style={{
+                display: "flex",
+                justifyContent: "space-between",
+                alignItems: "center",
+                fontSize: 11.5,
+              }}
+            >
+              <span style={{ color: "var(--emerald)", fontWeight: 600 }}>
+                {backtestProgress?.stage || "正在执行回测..."}
+              </span>
+              <span className="text-muted">
+                {backtestProgress?.percent ?? 10}% · {(backtestProgress?.elapsed_sec ?? 0).toFixed(1)}s
+              </span>
+            </div>
+            <div
+              style={{
+                width: "100%",
+                height: 5,
+                borderRadius: 999,
+                background: "rgba(255,255,255,0.08)",
+                overflow: "hidden",
+              }}
+            >
+              <div
+                style={{
+                  width: `${Math.max(5, Math.min(100, backtestProgress?.percent ?? 10))}%`,
+                  height: "100%",
+                  borderRadius: 999,
+                  background: "linear-gradient(90deg, #10b981, #34d399)",
+                  transition: "width 180ms ease-out",
+                }}
+              />
+            </div>
+          </div>
+        )}
 
         {/* Scrollable Editorial Body */}
         <div className="sd-body">
@@ -803,6 +875,234 @@ export function BacktestPanel({
             </>
           )}
 
+          {/* TAB 1.5: COUNTERFACTUAL DIAGNOSTICS & 5-REGIME SLICING */}
+          {tab === "diagnostics" && selectedRun && selectedRun.status === "success" && (
+            <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+              <div className="sd-section-head">
+                <div>
+                  <span className="sd-section-title">反事实复盘诊断 & 市场体制切片 (R² + 波动率)</span>
+                  <span className="mono text-muted" style={{ fontSize: 11.5, marginLeft: 10 }}>
+                    v{selectedRun.version} · {activeSplitMode.toUpperCase()} · 风险基准 1R = 1.5×ATR
+                  </span>
+                </div>
+                <div style={{ display: "flex", gap: 8 }}>
+                  {onExtractExperienceCard && (
+                    <button
+                      type="button"
+                      className="btn-secondary"
+                      disabled={extractingCard}
+                      style={{ padding: "5px 11px", fontSize: 12 }}
+                      onClick={async () => {
+                        setExtractingCard(true);
+                        try {
+                          await onExtractExperienceCard();
+                        } finally {
+                          setExtractingCard(false);
+                        }
+                      }}
+                    >
+                      <BookmarkPlus size={13} />{" "}
+                      {extractingCard ? "沉淀中..." : "沉淀为经验卡"}
+                    </button>
+                  )}
+                  {onSendDiagnosticsToAI && m?.diagnostics && (
+                    <button
+                      type="button"
+                      className="btn-primary"
+                      style={{ padding: "5px 11px", fontSize: 12 }}
+                      onClick={() => {
+                        const d = m.diagnostics!;
+                        const prompt =
+                          `请根据当前 v${selectedRun.version} (${activeSplitMode.toUpperCase()}) 的反事实复盘诊断定向优化策略：\n` +
+                          `- 总净 R: ${d.net_r_total >= 0 ? "+" : ""}${d.net_r_total}R，期望 R: ${d.expectancy_r >= 0 ? "+" : ""}${d.expectancy_r}R，利润捕获率: ${d.capture_ratio_pct}%\n` +
+                          `- 扫损反转率: ${d.stop_hunt_rate_pct}%，追高/杀跌被套率: ${d.breakout_trap_rate_pct}%，提前止盈错失: +${d.premature_exit_r}R\n` +
+                          `- 自动诊断结论：\n${d.weakness_summary.map((w) => `  * ${w}`).join("\n")}\n\n` +
+                          `请针对上述主要弱点（如体制过滤、Volume Profile 接受/拒绝过滤、微结构吸收或动态止盈止损）优化 generate_signals(df) 并保持参数简洁防过拟合。`;
+                        onSendDiagnosticsToAI(prompt);
+                      }}
+                    >
+                      <Sparkles size={13} /> 发给 AI 定向优化
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {!m?.diagnostics ? (
+                <div className="empty-state" style={{ padding: 48 }}>
+                  该历史版本在升级前生成，不含反事实诊断数据。点击右上角重新运行一次回测即可自动生成。
+                </div>
+              ) : (
+                <>
+                  {/* Net R & Counterfactual KPI Grid */}
+                  <div
+                    style={{
+                      display: "grid",
+                      gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))",
+                      gap: 10,
+                    }}
+                  >
+                    <div className="cal-card" style={{ padding: "12px 14px" }}>
+                      <div className="text-muted" style={{ fontSize: 11 }}>
+                        总净 R / 单笔期望 R
+                      </div>
+                      <div
+                        className={`mono ${
+                          m.diagnostics.net_r_total >= 0 ? "text-emerald" : "text-crimson"
+                        }`}
+                        style={{ fontSize: 20, fontWeight: 700, marginTop: 4 }}
+                      >
+                        {fmtSigned(m.diagnostics.net_r_total, "R")}
+                      </div>
+                      <div className="mono text-muted" style={{ fontSize: 11, marginTop: 2 }}>
+                        期望 {fmtSigned(m.diagnostics.expectancy_r, "R")} · 捕获率{" "}
+                        {m.diagnostics.capture_ratio_pct}%
+                      </div>
+                    </div>
+
+                    <div className="cal-card" style={{ padding: "12px 14px" }}>
+                      <div className="text-muted" style={{ fontSize: 11 }}>
+                        平均 MAE / MFE (R)
+                      </div>
+                      <div className="mono" style={{ fontSize: 18, fontWeight: 700, marginTop: 4 }}>
+                        <span className="text-crimson">{m.diagnostics.avg_mae_r.toFixed(2)}R</span>
+                        <span className="text-muted"> / </span>
+                        <span className="text-emerald">+{m.diagnostics.avg_mfe_r.toFixed(2)}R</span>
+                      </div>
+                      <div className="mono text-muted" style={{ fontSize: 11, marginTop: 2 }}>
+                        均盈 +{m.diagnostics.avg_win_r.toFixed(2)}R · 均亏{" "}
+                        {m.diagnostics.avg_loss_r.toFixed(2)}R
+                      </div>
+                    </div>
+
+                    <div className="cal-card" style={{ padding: "12px 14px" }}>
+                      <div className="text-muted" style={{ fontSize: 11 }}>
+                        扫损反转率 (平仓后 {m.diagnostics.counterfactual_horizon} K线)
+                      </div>
+                      <div
+                        className={`mono ${
+                          m.diagnostics.stop_hunt_rate_pct >= 35 ? "text-crimson" : "text-emerald"
+                        }`}
+                        style={{ fontSize: 20, fontWeight: 700, marginTop: 4 }}
+                      >
+                        {m.diagnostics.stop_hunt_rate_pct.toFixed(1)}%
+                      </div>
+                      <div className="text-muted" style={{ fontSize: 11, marginTop: 2 }}>
+                        亏损平仓后迅速顺向走出 ≥1R
+                      </div>
+                    </div>
+
+                    <div className="cal-card" style={{ padding: "12px 14px" }}>
+                      <div className="text-muted" style={{ fontSize: 11 }}>
+                        追高/杀跌被套率
+                      </div>
+                      <div
+                        className={`mono ${
+                          m.diagnostics.breakout_trap_rate_pct >= 28 ? "text-crimson" : "text-emerald"
+                        }`}
+                        style={{ fontSize: 20, fontWeight: 700, marginTop: 4 }}
+                      >
+                        {m.diagnostics.breakout_trap_rate_pct.toFixed(1)}%
+                      </div>
+                      <div className="text-muted" style={{ fontSize: 11, marginTop: 2 }}>
+                        入场 5 根 K 线内即回撤 ≥0.75R
+                      </div>
+                    </div>
+
+                    <div className="cal-card" style={{ padding: "12px 14px" }}>
+                      <div className="text-muted" style={{ fontSize: 11 }}>
+                        提前止盈错失延伸
+                      </div>
+                      <div
+                        className="mono"
+                        style={{
+                          fontSize: 20,
+                          fontWeight: 700,
+                          marginTop: 4,
+                          color: m.diagnostics.premature_exit_r >= 0.85 ? "#f59e0b" : undefined,
+                        }}
+                      >
+                        +{m.diagnostics.premature_exit_r.toFixed(2)}R
+                      </div>
+                      <div className="text-muted" style={{ fontSize: 11, marginTop: 2 }}>
+                        盈利单平仓后平均继续延伸 R
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Weakness Summary Box */}
+                  <div className="cal-card" style={{ padding: "14px 16px" }}>
+                    <div
+                      className="mono text-muted"
+                      style={{ fontSize: 11, letterSpacing: "0.06em", marginBottom: 8 }}
+                    >
+                      COUNTERFACTUAL DIAGNOSTIC SUMMARY
+                    </div>
+                    <ul style={{ margin: 0, paddingLeft: 18, display: "flex", flexDirection: "column", gap: 6, fontSize: 13 }}>
+                      {m.diagnostics.weakness_summary.map((item, i) => (
+                        <li key={i} style={{ lineHeight: 1.55 }}>
+                          {item}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+
+                  {/* 5-Regime Performance Breakdown Table */}
+                  <div className="data-table-wrap">
+                    <table className="data-table">
+                      <thead>
+                        <tr>
+                          <th>市场体制 (Regime)</th>
+                          <th>交易笔数</th>
+                          <th>胜率</th>
+                          <th>盈亏比 (PF)</th>
+                          <th>单笔期望 R</th>
+                          <th>净盈亏</th>
+                        </tr>
+                      </thead>
+                      <tbody className="mono">
+                        {m.diagnostics.regime_breakdown.map((row) => (
+                          <tr key={row.regime}>
+                            <td style={{ fontFamily: "inherit", fontWeight: 600 }}>
+                              {row.label}
+                              <span className="mono text-muted" style={{ fontSize: 10.5, marginLeft: 6 }}>
+                                {row.regime}
+                              </span>
+                            </td>
+                            <td>{row.trades}</td>
+                            <td>{row.trades > 0 ? `${row.win_rate_pct.toFixed(1)}%` : "—"}</td>
+                            <td>{row.trades > 0 ? row.profit_factor.toFixed(2) : "—"}</td>
+                            <td
+                              className={
+                                row.expectancy_r > 0
+                                  ? "text-emerald"
+                                  : row.expectancy_r < 0
+                                  ? "text-crimson"
+                                  : "text-muted"
+                              }
+                            >
+                              {row.trades > 0 ? fmtSigned(row.expectancy_r, "R") : "—"}
+                            </td>
+                            <td
+                              className={
+                                row.net_pnl > 0
+                                  ? "text-emerald"
+                                  : row.net_pnl < 0
+                                  ? "text-crimson"
+                                  : "text-muted"
+                              }
+                            >
+                              {row.trades > 0 ? fmtUsd(row.net_pnl) : "—"}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </>
+              )}
+            </div>
+          )}
+
           {/* TAB 2: FULL STATISTICAL MATRIX + MONTHLY */}
           {tab === "matrix" && selectedRun && selectedRun.status === "success" && analytics && (
             <>
@@ -836,6 +1136,8 @@ export function BacktestPanel({
                       <th>数量</th>
                       <th>手续费</th>
                       <th>净盈亏</th>
+                      <th>净 R</th>
+                      <th>体制</th>
                       <th>持仓K线</th>
                     </tr>
                   </thead>
@@ -860,6 +1162,16 @@ export function BacktestPanel({
                         <td className="text-muted">${t.commission.toFixed(2)}</td>
                         <td className={t.net_pnl >= 0 ? "text-emerald" : "text-crimson"}>
                           {t.net_pnl >= 0 ? "+" : "-"}${Math.abs(t.net_pnl).toFixed(2)}
+                        </td>
+                        <td
+                          className={
+                            (t.r_multiple ?? 0) >= 0 ? "text-emerald" : "text-crimson"
+                          }
+                        >
+                          {t.r_multiple !== undefined ? fmtSigned(t.r_multiple, "R") : "—"}
+                        </td>
+                        <td className="text-muted" style={{ fontSize: 11 }}>
+                          {t.entry_regime || "—"}
                         </td>
                         <td className="text-muted">{t.bars_held}</td>
                       </tr>

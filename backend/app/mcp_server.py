@@ -360,6 +360,64 @@ async def chat_with_agent(
     }
 
 
+@mcp.tool()
+def search_experience_cards(
+    query: str,
+    symbol: str | None = None,
+    timeframe: str | None = None,
+    top_k_win: int = 3,
+    top_k_loss: int = 3,
+) -> dict[str, Any]:
+    """Retrieve similar historical winning (edge_proven) and pitfall research experience cards."""
+    from . import memory
+
+    return memory.retrieve_similar_cards(
+        query_text=query,
+        symbol=symbol,
+        timeframe=timeframe,
+        top_k_win=top_k_win,
+        top_k_loss=top_k_loss,
+    )
+
+
+@mcp.tool()
+def save_experience_card(
+    strategy_id: str | None = None,
+    symbol: str = "ES",
+    timeframe: str = "1h",
+    outcome: Literal["edge_proven", "overfit_trap", "slippage_killed", "regime_dependent"] = "regime_dependent",
+    title: str = "",
+    summary: str = "",
+    lesson: str = "",
+    regime_tags: list[str] | None = None,
+) -> dict[str, Any]:
+    """Save a research experience card (or auto-extract one if only strategy_id is supplied)."""
+    from . import memory
+
+    if strategy_id and not title and not lesson:
+        strategy = database.get_strategy(strategy_id)
+        if not strategy:
+            return {"error": f"Strategy not found: {strategy_id}"}
+        runs = database.list_backtest_runs(strategy_id)
+        return memory.extract_experience_card_from_strategy(strategy, runs)
+
+    tags = regime_tags or []
+    tokens = memory.build_card_tokens(symbol, timeframe, outcome, tags, title, summary, lesson)
+    return database.create_experience_card(
+        {
+            "strategy_id": strategy_id,
+            "symbol": symbol,
+            "timeframe": timeframe,
+            "outcome": outcome,
+            "regime_tags": tags,
+            "title": title or f"{symbol} {timeframe} 研发经验",
+            "summary": summary,
+            "lesson": lesson,
+            "tokens": tokens,
+        }
+    )
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="EdgeFinder MCP Server")
     parser.add_argument(

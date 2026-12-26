@@ -108,6 +108,44 @@ def ensure_sample_data(force: bool = False) -> None:
             df.to_csv(out_path, index=False)
             print(f"Generated {out_path} ({len(df)} bars)")
 
+    # Generate synthetic Options Radar dataset (BTCOPT_1h.csv) aligned with BTCUSDT_1h
+    btc_path = DATA_DIR / "BTCUSDT_1h.csv"
+    opt_path = DATA_DIR / "BTCOPT_1h.csv"
+    if btc_path.exists() and (force or not opt_path.exists()):
+        btc = pd.read_csv(btc_path)
+        n = len(btc)
+        rng = np.random.default_rng(707)
+        close = btc["close"].to_numpy(dtype=np.float64)
+        ret = pd.Series(close).pct_change().fillna(0.0)
+        realized_iv = (ret.rolling(48, min_periods=5).std().fillna(0.008) * np.sqrt(8760) * 100.0).to_numpy()
+        atm_iv = np.clip(realized_iv * 1.08 + rng.normal(0, 1.5, n), 22.0, 110.0)
+        iv_near = np.clip(atm_iv + rng.normal(0.5, 2.2, n), 20.0, 125.0)
+        iv_far = np.clip(atm_iv * 0.94 + rng.normal(0.0, 1.2, n), 20.0, 100.0)
+        mom = pd.Series(close).pct_change(24).fillna(0.0).to_numpy()
+        rr25 = np.clip(mom * 85.0 + rng.normal(-1.5, 2.0, n), -18.0, 15.0)
+        step_strike = 2000.0
+        call_wall = np.ceil(close / step_strike) * step_strike + step_strike
+        put_wall = np.floor(close / step_strike) * step_strike - step_strike
+        net_gamma = np.where(atm_iv < 55.0, 1.0, -1.0) * rng.uniform(0.4, 2.5, n)
+
+        opt_df = pd.DataFrame({
+            "timestamp": btc["timestamp"],
+            "open": np.round(atm_iv, 2),
+            "high": np.round(np.maximum(atm_iv, iv_near), 2),
+            "low": np.round(np.minimum(atm_iv, iv_far), 2),
+            "close": np.round(atm_iv, 2),
+            "volume": rng.integers(500, 5000, size=n),
+            "atm_iv": np.round(atm_iv, 2),
+            "iv_near": np.round(iv_near, 2),
+            "iv_far": np.round(iv_far, 2),
+            "rr25": np.round(rr25, 2),
+            "call_wall": np.round(call_wall, 2),
+            "put_wall": np.round(put_wall, 2),
+            "net_gamma": np.round(net_gamma, 3),
+        })
+        opt_df.to_csv(opt_path, index=False)
+        print(f"Generated {opt_path} ({len(opt_df)} bars)")
+
 
 if __name__ == "__main__":
     ensure_sample_data(force=True)

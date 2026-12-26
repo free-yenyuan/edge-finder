@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 import {
   api,
+  type BacktestProgress,
   type BacktestRun,
   type ChatMessage,
   type CompareItem,
@@ -52,7 +53,9 @@ export default function HomePage() {
 
   const [sendingChat, setSendingChat] = useState(false);
   const [runningManual, setRunningManual] = useState(false);
+  const [backtestProgress, setBacktestProgress] = useState<BacktestProgress | null>(null);
   const [isRatio, setIsRatio] = useState<number>(0.7);
+  const [memoryRefreshKey, setMemoryRefreshKey] = useState(0);
   const [showNewModal, setShowNewModal] = useState(false);
   const [showMcpModal, setShowMcpModal] = useState(false);
   const [settingsTab, setSettingsTab] = useState<"llm" | "data" | null>(null);
@@ -60,18 +63,30 @@ export default function HomePage() {
 
   const loadMeta = useCallback(async () => {
     try {
-      const [strats, inst, llm, mcp] = await Promise.all([
-        api.listStrategies(),
-        api.getInstruments(),
-        api.getLLMSettings(),
-        api.getMcpInfo().catch(() => null),
-      ]);
-      setStrategies(strats);
-      setDatasets(inst.datasets);
-      setKnownInstruments(inst.known);
-      setLlmSettings(llm);
-      if (mcp) setMcpInfo(mcp);
-      setBootError(null);
+      // Decouple fast endpoints from dataset scanning so the homepage renders strategies immediately!
+      const stratsPromise = api.listStrategies().then((strats) => {
+        setStrategies(strats);
+        setBootError(null);
+        return strats;
+      });
+      const instPromise = api.getInstruments().then((inst) => {
+        setDatasets(inst.datasets);
+        setKnownInstruments(inst.known);
+        return inst;
+      });
+      const llmPromise = api.getLLMSettings().then((llm) => {
+        setLlmSettings(llm);
+        return llm;
+      });
+      const mcpPromise = api
+        .getMcpInfo()
+        .then((mcp) => {
+          if (mcp) setMcpInfo(mcp);
+          return mcp;
+        })
+        .catch(() => null);
+
+      const [strats] = await Promise.all([stratsPromise, instPromise, llmPromise, mcpPromise]);
       return strats;
     } catch (err) {
       setBootError(err instanceof Error ? err.message : "无法连接到回测后端 (localhost:8000)");
@@ -191,6 +206,7 @@ export default function HomePage() {
     if (!activeStrategy) return;
     const ratioToUse = overrideRatio ?? isRatio;
     setRunningManual(true);
+    setBacktestProgress({ percent: 5, stage: "正在启动回测引擎...", elapsed_sec: 0 });
     try {
       const notes =
         splitMode === "oos"
@@ -198,7 +214,14 @@ export default function HomePage() {
           : splitMode === "full"
           ? "Step 3 · FULL 全样本回测 (100%)"
           : `Step 1 · IS 样本内回测 (前 ${Math.round(ratioToUse * 100)}%)`;
-      const run = await api.runBacktest(activeStrategy.id, code, notes, splitMode, ratioToUse);
+      const run = await api.runBacktestWithProgress(
+        activeStrategy.id,
+        code,
+        notes,
+        splitMode,
+        ratioToUse,
+        (p) => setBacktestProgress(p)
+      );
       if (splitMode === "oos") {
         // Reload full detail so the AI diagnostic IS-vs-OOS chat message appears immediately
         await loadStrategyDetail(activeStrategy.id);
@@ -213,6 +236,7 @@ export default function HomePage() {
       alert(err instanceof Error ? err.message : "回测失败");
     } finally {
       setRunningManual(false);
+      setBacktestProgress(null);
     }
   };
 
@@ -362,6 +386,7 @@ export default function HomePage() {
                 runs={runs}
                 selectedRun={selectedRun}
                 runningManual={runningManual}
+                backtestProgress={backtestProgress}
                 isRatio={isRatio}
                 copilotOpen={copilotOpen}
                 onBackToHub={handleOpenHub}
@@ -371,6 +396,20 @@ export default function HomePage() {
                 onChangeIsRatio={setIsRatio}
                 onSelectRun={(id) => setSelectedRunId(id)}
                 onRunManualCode={(code, mode, ratio) => handleRunManual(code, mode, ratio)}
+                onSendDiagnosticsToAI={(prompt) => {
+                  setCopilotOpen(true);
+                  handleSendChat(prompt, true);
+                }}
+                onExtractExperienceCard={async () => {
+                  if (!activeStrategy) return;
+                  try {
+                    const card = await api.extractExperienceCard(activeStrategy.id);
+                    setMemoryRefreshKey((k) => k + 1);
+                    alert(`已沉淀经验卡：${card.title}\n\n教训/结论：${card.lesson}`);
+                  } catch (err) {
+                    alert(err instanceof Error ? err.message : "沉淀经验卡失败");
+                  }
+                }}
               />
             </div>
 
@@ -396,6 +435,7 @@ export default function HomePage() {
                   selectedRunId={selectedRun?.id || null}
                   sending={sendingChat}
                   isRatio={isRatio}
+                  memoryRefreshKey={memoryRefreshKey}
                   onSend={handleSendChat}
                   onSelectRun={(id) => setSelectedRunId(id)}
                   onCloseCopilot={() => setCopilotOpen(false)}

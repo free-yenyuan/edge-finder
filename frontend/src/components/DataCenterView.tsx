@@ -580,6 +580,22 @@ export function DataCenterView({
                                     L2{d.l2_depth ? `·${d.l2_depth}档` : ""}
                                   </span>
                                 )}
+                                {d.data_level === "OPT" && (
+                                  <span
+                                    className="oos-mode-pill"
+                                    style={{
+                                      marginLeft: 5,
+                                      fontSize: 9.5,
+                                      padding: "1px 5px",
+                                      background: "rgba(168,85,247,0.16)",
+                                      color: "#c084fc",
+                                      border: "1px solid rgba(168,85,247,0.38)",
+                                    }}
+                                    title={`期权微结构雷达数据（${d.l2_columns || 0} 个期权特征列：ATM IV / 期限结构 / RR25 / Gamma Wall）`}
+                                  >
+                                    OPT
+                                  </span>
+                                )}
                               </span>
                               <div className="dc-row-range-highlight">
                                 <CalendarRange

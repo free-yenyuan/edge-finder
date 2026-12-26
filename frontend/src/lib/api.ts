@@ -1,5 +1,46 @@
 export const API_BASE = process.env.NEXT_PUBLIC_API_BASE || "";
 
+export interface RegimeBreakdownRow {
+  regime: string;
+  label: string;
+  trades: number;
+  win_rate_pct: number;
+  net_pnl: number;
+  expectancy_r: number;
+  profit_factor: number;
+}
+
+export interface CounterfactualDiagnostics {
+  net_r_total: number;
+  expectancy_r: number;
+  avg_win_r: number;
+  avg_loss_r: number;
+  avg_mae_r: number;
+  avg_mfe_r: number;
+  capture_ratio_pct: number;
+  stop_hunt_rate_pct: number;
+  breakout_trap_rate_pct: number;
+  premature_exit_r: number;
+  counterfactual_horizon: number;
+  regime_breakdown: RegimeBreakdownRow[];
+  weakness_summary: string[];
+}
+
+export interface ExperienceCard {
+  id: string;
+  strategy_id?: string | null;
+  symbol: string;
+  timeframe: string;
+  outcome: "edge_proven" | "overfit_trap" | "slippage_killed" | "regime_dependent";
+  regime_tags: string[];
+  title: string;
+  summary: string;
+  lesson: string;
+  metrics: Record<string, unknown>;
+  similarity?: number;
+  created_at: string;
+}
+
 export interface BacktestMetrics {
   initial_capital: number;
   final_equity: number;
@@ -34,6 +75,7 @@ export interface BacktestMetrics {
   oos_end_date?: string;
   is_bars?: number;
   oos_bars?: number;
+  diagnostics?: CounterfactualDiagnostics;
 }
 
 export interface EquityPoint {
@@ -59,6 +101,10 @@ export interface TradeRecord {
   commission: number;
   net_pnl: number;
   bars_held: number;
+  r_multiple?: number;
+  mae_r?: number;
+  mfe_r?: number;
+  entry_regime?: string;
 }
 
 export interface MonthlyReturn {
@@ -139,7 +185,7 @@ export interface DatasetInfo {
   start: string;
   end: string;
   size_kb: number;
-  data_level?: "L1" | "L2" | "MBO";
+  data_level?: "L1" | "L2" | "MBO" | "OPT";
   l2_depth?: number;
   l2_columns?: number;
   gap_count?: number;
@@ -165,6 +211,12 @@ export interface McpInfo {
   stdio_config: Record<string, unknown>;
   http_command: string;
   sse_command: string;
+}
+
+export interface BacktestProgress {
+  percent: number;
+  stage: string;
+  elapsed_sec: number;
 }
 
 export interface UploadProgress {
@@ -352,6 +404,49 @@ export const api = {
         is_ratio: isRatio,
       }),
     }),
+  runBacktestWithProgress: async (
+    id: string,
+    code: string,
+    notes = "Manual run",
+    splitMode: "is" | "oos" | "full" = "is",
+    isRatio = 0.7,
+    onProgress?: (p: BacktestProgress) => void
+  ): Promise<BacktestRun> => {
+    const startMs = performance.now();
+    onProgress?.({ percent: 5, stage: "正在提交回测任务...", elapsed_sec: 0 });
+    const { job_id } = await request<{ job_id: string }>(`/api/strategies/${id}/backtest/async`, {
+      method: "POST",
+      body: JSON.stringify({
+        code,
+        notes,
+        split_mode: splitMode,
+        is_ratio: isRatio,
+      }),
+    });
+    while (true) {
+      await new Promise((r) => setTimeout(r, 140));
+      const job = await request<{
+        status: "running" | "done" | "error";
+        percent: number;
+        stage: string;
+        elapsed_sec: number;
+        run?: BacktestRun | null;
+        error?: string | null;
+      }>(`/api/backtest/jobs/${job_id}`);
+      const elapsed = Number(((performance.now() - startMs) / 1000).toFixed(1));
+      onProgress?.({
+        percent: job.percent,
+        stage: job.stage,
+        elapsed_sec: Math.max(elapsed, job.elapsed_sec || 0),
+      });
+      if (job.status === "done" && job.run) {
+        return job.run;
+      }
+      if (job.status === "error") {
+        throw new Error(job.error || "回测执行失败");
+      }
+    }
+  },
   compareStrategies: () => request<CompareItem[]>("/api/strategies/compare"),
   getInstruments: () =>
     request<{
@@ -533,5 +628,35 @@ export const api = {
     request<LLMSettings>("/api/settings/llm", {
       method: "PUT",
       body: JSON.stringify(payload),
+    }),
+  listExperienceCards: (params?: { symbol?: string; outcome?: string; query?: string }) => {
+    const qs = new URLSearchParams();
+    if (params?.symbol) qs.set("symbol", params.symbol);
+    if (params?.outcome) qs.set("outcome", params.outcome);
+    if (params?.query) qs.set("query", params.query);
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return request<ExperienceCard[]>(`/api/memory/cards${suffix}`);
+  },
+  createExperienceCard: (payload: {
+    strategy_id?: string | null;
+    symbol: string;
+    timeframe: string;
+    outcome: ExperienceCard["outcome"];
+    regime_tags?: string[];
+    title: string;
+    summary: string;
+    lesson: string;
+  }) =>
+    request<ExperienceCard>("/api/memory/cards", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  extractExperienceCard: (strategyId: string) =>
+    request<ExperienceCard>(`/api/strategies/${strategyId}/extract-card`, {
+      method: "POST",
+    }),
+  deleteExperienceCard: (cardId: string) =>
+    request<{ status: string; deleted: string }>(`/api/memory/cards/${cardId}`, {
+      method: "DELETE",
     }),
 };

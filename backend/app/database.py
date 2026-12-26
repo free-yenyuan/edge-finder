@@ -85,6 +85,21 @@ def init_db() -> None:
                 key TEXT PRIMARY KEY,
                 value TEXT NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS experience_cards (
+                id TEXT PRIMARY KEY,
+                strategy_id TEXT,
+                symbol TEXT NOT NULL,
+                timeframe TEXT NOT NULL,
+                outcome TEXT NOT NULL,
+                regime_tags_json TEXT NOT NULL DEFAULT '[]',
+                title TEXT NOT NULL,
+                summary TEXT NOT NULL,
+                lesson TEXT NOT NULL,
+                metrics_json TEXT NOT NULL DEFAULT '{}',
+                tokens_json TEXT NOT NULL DEFAULT '{}',
+                created_at TEXT NOT NULL
+            );
             """
         )
         conn.commit()
@@ -448,5 +463,95 @@ def list_comparison_data() -> list[dict[str, Any]]:
                 "latest_success_run": _parse_run_row(run) if run else None,
             })
         return out
+    finally:
+        conn.close()
+
+
+def _parse_experience_card(row: sqlite3.Row, include_tokens: bool = False) -> dict[str, Any]:
+    d = dict(row)
+    out = {
+        "id": d["id"],
+        "strategy_id": d["strategy_id"],
+        "symbol": d["symbol"],
+        "timeframe": d["timeframe"],
+        "outcome": d["outcome"],
+        "regime_tags": json.loads(d.get("regime_tags_json") or "[]"),
+        "title": d["title"],
+        "summary": d["summary"],
+        "lesson": d["lesson"],
+        "metrics": json.loads(d.get("metrics_json") or "{}"),
+        "created_at": d["created_at"],
+    }
+    if include_tokens:
+        out["tokens"] = json.loads(d.get("tokens_json") or "{}")
+    return out
+
+
+def list_experience_cards(
+    symbol: str | None = None,
+    outcome: str | None = None,
+    include_tokens: bool = False,
+) -> list[dict[str, Any]]:
+    conn = get_conn()
+    try:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if symbol:
+            clauses.append("UPPER(symbol) = UPPER(?)")
+            params.append(symbol)
+        if outcome:
+            clauses.append("outcome = ?")
+            params.append(outcome)
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        rows = conn.execute(
+            f"SELECT * FROM experience_cards {where} ORDER BY created_at DESC",
+            tuple(params),
+        ).fetchall()
+        return [_parse_experience_card(r, include_tokens=include_tokens) for r in rows]
+    finally:
+        conn.close()
+
+
+def create_experience_card(data: dict[str, Any]) -> dict[str, Any]:
+    card_id = uuid.uuid4().hex[:12]
+    now = now_iso()
+    conn = get_conn()
+    try:
+        conn.execute(
+            """
+            INSERT INTO experience_cards (
+                id, strategy_id, symbol, timeframe, outcome,
+                regime_tags_json, title, summary, lesson,
+                metrics_json, tokens_json, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                card_id,
+                data.get("strategy_id"),
+                str(data.get("symbol", "ES")).upper(),
+                str(data.get("timeframe", "1h")),
+                str(data.get("outcome", "regime_dependent")),
+                json.dumps(data.get("regime_tags") or [], ensure_ascii=False),
+                str(data.get("title", "")),
+                str(data.get("summary", "")),
+                str(data.get("lesson", "")),
+                json.dumps(data.get("metrics") or {}, ensure_ascii=False),
+                json.dumps(data.get("tokens") or {}, ensure_ascii=False),
+                now,
+            ),
+        )
+        conn.commit()
+        row = conn.execute("SELECT * FROM experience_cards WHERE id = ?", (card_id,)).fetchone()
+        return _parse_experience_card(row)
+    finally:
+        conn.close()
+
+
+def delete_experience_card(card_id: str) -> bool:
+    conn = get_conn()
+    try:
+        cur = conn.execute("DELETE FROM experience_cards WHERE id = ?", (card_id,))
+        conn.commit()
+        return cur.rowcount > 0
     finally:
         conn.close()
