@@ -646,6 +646,134 @@ def compare_strategies() -> list[dict[str, Any]]:
     return database.list_comparison_data()
 
 
+@app.post("/api/strategies/lint")
+def lint_strategy_code(payload: dict[str, Any]) -> dict[str, Any]:
+    """AST-based Python syntax & EdgeFinder quant rules linter."""
+    import ast
+
+    code = str(payload.get("code") or "")
+    diagnostics: list[dict[str, Any]] = []
+    if not code.strip():
+        return {"diagnostics": diagnostics}
+
+    try:
+        tree = ast.parse(code)
+    except SyntaxError as exc:
+        diagnostics.append(
+            {
+                "line": int(exc.lineno or 1),
+                "col": int(exc.offset or 1),
+                "severity": "error",
+                "code": "PY-SYNTAX",
+                "message": f"语法错误: {exc.msg}",
+            }
+        )
+        return {"diagnostics": diagnostics}
+
+    has_entry = False
+    for node in tree.body:
+        if isinstance(node, ast.FunctionDef) and node.name == "generate_signals":
+            has_entry = True
+        elif isinstance(node, ast.ClassDef) and node.name == "UserStrategy":
+            has_entry = True
+
+    if not has_entry:
+        diagnostics.append(
+            {
+                "line": 1,
+                "col": 1,
+                "severity": "warning",
+                "code": "EF-ENTRY",
+                "message": "未检测到 def generate_signals(df) 或 class UserStrategy(bt.Strategy) 入口",
+            }
+        )
+
+    for node in ast.walk(tree):
+        # 1. Lookahead bias checks: shift(-N), bfill(), fillna(method="bfill")
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+            attr = node.func.attr
+            if attr == "shift" and node.args:
+                arg0 = node.args[0]
+                if isinstance(arg0, ast.UnaryOp) and isinstance(arg0.op, ast.USub):
+                    diagnostics.append(
+                        {
+                            "line": int(getattr(node, "lineno", 1)),
+                            "col": int(getattr(node, "col_offset", 0)) + 1,
+                            "severity": "warning",
+                            "code": "EF-LOOKAHEAD",
+                            "message": "检测到 shift(-N) 负偏移，可能引入未来函数泄露",
+                        }
+                    )
+            elif attr == "bfill":
+                diagnostics.append(
+                    {
+                        "line": int(getattr(node, "lineno", 1)),
+                        "col": int(getattr(node, "col_offset", 0)) + 1,
+                        "severity": "warning",
+                        "code": "EF-LOOKAHEAD",
+                        "message": "检测到 bfill() 向后填充，会引入未来函数泄露，请改用 ffill()",
+                    }
+                )
+            elif attr == "fillna":
+                for kw in node.keywords:
+                    if kw.arg == "method" and isinstance(kw.value, ast.Constant) and kw.value.value in ("bfill", "backfill"):
+                        diagnostics.append(
+                            {
+                                "line": int(getattr(node, "lineno", 1)),
+                                "col": int(getattr(node, "col_offset", 0)) + 1,
+                                "severity": "warning",
+                                "code": "EF-LOOKAHEAD",
+                                "message": "检测到 fillna(method='bfill')，会引入未来函数泄露",
+                            }
+                        )
+            elif attr in ("iterrows", "itertuples"):
+                diagnostics.append(
+                    {
+                        "line": int(getattr(node, "lineno", 1)),
+                        "col": int(getattr(node, "col_offset", 0)) + 1,
+                        "severity": "warning",
+                        "code": "EF-PERF",
+                        "message": f"不建议在百万级 K 线上使用 .{attr}()，请改用纯 NumPy 向量化计算",
+                    }
+                )
+            elif attr == "resample":
+                diagnostics.append(
+                    {
+                        "line": int(getattr(node, "lineno", 1)),
+                        "col": int(getattr(node, "col_offset", 0)) + 1,
+                        "severity": "warning",
+                        "code": "EF-PERF",
+                        "message": "检测到 .resample()，高频 1s/MBO 数据上耗时较高，建议用整数时间戳分桶",
+                    }
+                )
+
+        # 2. Pandas 2.x datetime64[us] .asi8 & .dt.date guardrails
+        if isinstance(node, ast.Attribute):
+            if node.attr == "asi8":
+                diagnostics.append(
+                    {
+                        "line": int(getattr(node, "lineno", 1)),
+                        "col": int(getattr(node, "col_offset", 0)) + 1,
+                        "severity": "warning",
+                        "code": "EF-TS-UNIT",
+                        "message": "Pandas 2.x 下 .asi8 可能是微秒而非纳秒，建议用 to_numpy(dtype='datetime64[ns]').astype(np.int64)",
+                    }
+                )
+            elif node.attr == "date" and isinstance(node.value, ast.Attribute) and node.value.attr == "dt":
+                diagnostics.append(
+                    {
+                        "line": int(getattr(node, "lineno", 1)),
+                        "col": int(getattr(node, "col_offset", 0)) + 1,
+                        "severity": "warning",
+                        "code": "EF-PERF",
+                        "message": "检测到 .dt.date，大数据量下较慢，建议直接用 ns 时间戳整除 86400_000_000_000 计算日 ID",
+                    }
+                )
+
+    diagnostics.sort(key=lambda d: (0 if d["severity"] == "error" else 1, d["line"], d["col"]))
+    return {"diagnostics": diagnostics}
+
+
 @app.get("/api/strategies/{strategy_id}")
 def get_strategy_detail(strategy_id: str) -> dict[str, Any]:
     strat = database.get_strategy(strategy_id)

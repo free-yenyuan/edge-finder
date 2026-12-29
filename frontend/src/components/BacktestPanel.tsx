@@ -21,6 +21,7 @@ import type { BacktestProgress, BacktestRun, Strategy } from "@/lib/api";
 import { computeQuantAnalytics } from "@/lib/quantStats";
 import { EdgeEquityChart } from "@/components/EdgeEquityChart";
 import { TradeChartModal } from "@/components/TradeChartModal";
+import { PythonCodeEditor } from "@/components/PythonCodeEditor";
 
 function fmtSigned(v: number | undefined, suffix = "", digits = 2): string {
   if (v === undefined || Number.isNaN(v)) return "—";
@@ -169,6 +170,70 @@ export function BacktestPanel({
     [runs]
   );
 
+  // Group identical-code runs (IS / OOS / FULL or repeated runs of unchanged code) into single Code Revisions
+  const groupedHistory = useMemo(() => {
+    const normCode = (c?: string) => (c || "").replace(/\r\n/g, "\n").trim();
+    const isGenericNote = (n?: string) =>
+      !n || /^Step\s*[123]\s*·/i.test(n.trim()) || n.trim() === "策略回测版本";
+
+    type StageKey = "is" | "oos" | "full";
+    interface HistoryGroup {
+      key: string;
+      revNum: number;
+      runs: BacktestRun[];
+      stages: Partial<Record<StageKey, BacktestRun>>;
+      primaryRun: BacktestRun;
+      title: string;
+      latestAt: string;
+      minVer: number;
+      maxVer: number;
+    }
+
+    const sorted = [...runs].sort((a, b) => (b.version || 0) - (a.version || 0));
+    const groups: HistoryGroup[] = [];
+    const byCode = new Map<string, HistoryGroup>();
+
+    for (const r of sorted) {
+      const codeKey = normCode(r.code) || `__run_${r.id}`;
+      const rawStage = r.metrics?.split_mode;
+      const stage: StageKey = rawStage === "oos" ? "oos" : rawStage === "full" ? "full" : "is";
+
+      let g = byCode.get(codeKey);
+      if (!g) {
+        g = {
+          key: codeKey,
+          revNum: 0,
+          runs: [],
+          stages: {},
+          primaryRun: r,
+          title: r.notes || "策略代码版本",
+          latestAt: r.created_at,
+          minVer: r.version,
+          maxVer: r.version,
+        };
+        byCode.set(codeKey, g);
+        groups.push(g);
+      }
+
+      g.runs.push(r);
+      if (!g.stages[stage]) {
+        g.stages[stage] = r;
+      }
+      g.minVer = Math.min(g.minVer, r.version);
+      g.maxVer = Math.max(g.maxVer, r.version);
+      if (isGenericNote(g.title) && !isGenericNote(r.notes)) {
+        g.title = r.notes;
+      }
+    }
+
+    const total = groups.length;
+    groups.forEach((g, idx) => {
+      g.revNum = total - idx;
+      g.primaryRun = g.stages.full || g.stages.oos || g.stages.is || g.runs[0];
+    });
+    return groups;
+  }, [runs]);
+
   const activeCode = selectedRun?.code || strategy.current_code || "";
   const isPct = Math.round(isRatio * 100);
   const oosPct = 100 - isPct;
@@ -227,7 +292,7 @@ export function BacktestPanel({
               策略代码
             </button>
             <button type="button" className={`vs-tab ${tab === "history" ? "active" : ""}`} onClick={() => setTab("history")}>
-              历史 <span className="vs-tab-count mono">{runs.length}</span>
+              历史 <span className="vs-tab-count mono">{groupedHistory.length}</span>
             </button>
           </nav>
         </div>
@@ -1053,67 +1118,119 @@ export function BacktestPanel({
                   </button>
                 </div>
               </div>
-              <textarea
-                className="code-textarea"
+              <PythonCodeEditor
                 value={editableCode}
-                onChange={(e) => setEditableCode(e.target.value)}
-                spellCheck={false}
+                onChange={setEditableCode}
+                minHeight={460}
               />
             </div>
           )}
 
-          {/* TAB 5: HISTORY */}
+          {/* TAB 5: HISTORY (Grouped by Identical Code Revision, merging IS/OOS/FULL) */}
           {tab === "history" && (
             <div className="history-list">
-              {runs.map((r) => (
-                <div
-                  key={r.id}
-                  className={`history-card ${selectedRun?.id === r.id ? "selected" : ""}`}
-                  onClick={() => {
-                    onSelectRun(r.id);
-                    setTab("overview");
-                  }}
-                >
-                  <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-                    <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                      <span className="badge badge-neutral mono">v{r.version}</span>
-                      <span className={`oos-mode-pill ${r.metrics?.split_mode || "is"} mono`}>
-                        {r.metrics?.split_mode === "oos"
-                          ? "OOS"
-                          : r.metrics?.split_mode === "full"
-                          ? "FULL"
-                          : "IS"}
-                      </span>
-                      <span style={{ fontSize: 13, fontWeight: 500 }}>
-                        {r.notes || "策略回测版本"}
-                      </span>
-                    </div>
-                    <span className="mono text-muted" style={{ fontSize: 11.5 }}>
-                      {r.created_at.replace("T", " ").slice(0, 19)}
-                    </span>
-                  </div>
-
-                  {r.status === "success" ? (
-                    <div className="msg-run-stats mono">
-                      <span
-                        className={
-                          (r.metrics.total_return_pct ?? 0) >= 0 ? "text-emerald" : "text-crimson"
-                        }
-                        style={{ fontWeight: 600 }}
-                      >
-                        {fmtSigned(r.metrics.total_return_pct, "%")}
-                      </span>
-                      <span>SR {r.metrics.sharpe_ratio?.toFixed(2)}</span>
-                      <span className="text-crimson">DD {r.metrics.max_drawdown_pct?.toFixed(1)}%</span>
-                      <span className="text-muted">{r.metrics.total_trades} 笔</span>
-                    </div>
-                  ) : (
-                    <span className="text-crimson" style={{ fontSize: 12 }}>
-                      运行报错
-                    </span>
-                  )}
+              {groupedHistory.length === 0 && (
+                <div className="text-muted" style={{ padding: 24, textAlign: "center", fontSize: 13 }}>
+                  暂无历史回测版本
                 </div>
-              ))}
+              )}
+              {groupedHistory.map((g) => {
+                const isGroupSelected = g.runs.some((r) => r.id === selectedRun?.id);
+                const verSpan = g.minVer === g.maxVer ? `v${g.maxVer}` : `v${g.minVer}–v${g.maxVer}`;
+                const stageDefs: Array<{ key: "is" | "oos" | "full"; label: string }> = [
+                  { key: "is", label: "IS 样本内" },
+                  { key: "oos", label: "OOS 样本外" },
+                  { key: "full", label: "FULL 全样本" },
+                ];
+
+                return (
+                  <div
+                    key={g.key}
+                    role="button"
+                    tabIndex={0}
+                    className={`history-card ${isGroupSelected ? "selected" : ""}`}
+                    onClick={() => {
+                      onSelectRun(g.primaryRun.id);
+                      setTab("overview");
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        onSelectRun(g.primaryRun.id);
+                        setTab("overview");
+                      }
+                    }}
+                  >
+                    <div className="history-card-head">
+                      <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0, flexWrap: "wrap" }}>
+                        <span className="history-rev-pill mono">REV #{g.revNum}</span>
+                        <span className="history-ver-span mono">{verSpan}</span>
+                        {g.runs.length > 1 && (
+                          <span className="history-merge-pill mono">已合并 {g.runs.length} 次运行</span>
+                        )}
+                        {isGroupSelected && <span className="history-active-pill mono">当前查看</span>}
+                        <span className="history-card-title">{g.title}</span>
+                      </div>
+                      <div className="history-card-meta mono">
+                        <span className="text-muted">{g.latestAt.replace("T", " ").slice(0, 19)}</span>
+                        <span className="history-open-cue">
+                          查看回测 <ArrowRight size={13} />
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="history-stage-grid">
+                      {stageDefs.map(({ key, label }) => {
+                        const sr = g.stages[key];
+                        if (!sr) {
+                          return (
+                            <div key={key} className="history-stage-slot is-empty mono">
+                              <span className={`oos-mode-pill ${key}`}>{key.toUpperCase()}</span>
+                              <span className="text-muted" style={{ fontSize: 11.5 }}>未运行</span>
+                            </div>
+                          );
+                        }
+                        const isStageActive = selectedRun?.id === sr.id;
+                        return (
+                          <button
+                            key={key}
+                            type="button"
+                            className={`history-stage-slot is-ready mono ${isStageActive ? "is-active" : ""}`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onSelectRun(sr.id);
+                              setTab("overview");
+                            }}
+                          >
+                            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", width: "100%" }}>
+                              <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                                <span className={`oos-mode-pill ${key}`}>{key.toUpperCase()}</span>
+                                <span style={{ fontSize: 11, color: "#94a3b8" }}>{label}</span>
+                              </span>
+                              <span style={{ fontSize: 10.5, color: "#64748b" }}>v{sr.version}</span>
+                            </div>
+                            {sr.status === "success" ? (
+                              <div className="history-stage-metrics">
+                                <span
+                                  className={(sr.metrics.total_return_pct ?? 0) >= 0 ? "text-emerald" : "text-crimson"}
+                                  style={{ fontWeight: 600 }}
+                                >
+                                  {fmtSigned(sr.metrics.total_return_pct, "%")}
+                                </span>
+                                <span>SR {sr.metrics.sharpe_ratio?.toFixed(2)}</span>
+                                <span className="text-crimson">DD {sr.metrics.max_drawdown_pct?.toFixed(1)}%</span>
+                                <span className="text-muted">{sr.metrics.total_trades} 笔</span>
+                              </div>
+                            ) : (
+                              <span className="text-crimson" style={{ fontSize: 11.5 }}>运行报错</span>
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })}
             </div>
           )}
         </div>

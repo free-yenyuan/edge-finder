@@ -573,6 +573,14 @@ export interface CompareItem {
   latest_success_run: BacktestRun | null;
 }
 
+export interface LintDiagnostic {
+  line: number;
+  col: number;
+  severity: "error" | "warning";
+  code: string;
+  message: string;
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`${API_BASE}${path}`, {
     ...init,
@@ -597,6 +605,11 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 
 export const api = {
   listStrategies: () => request<Strategy[]>("/api/strategies"),
+  lintStrategyCode: (code: string) =>
+    request<{ diagnostics: LintDiagnostic[] }>("/api/strategies/lint", {
+      method: "POST",
+      body: JSON.stringify({ code }),
+    }),
   getStrategyDetail: (id: string) => request<StrategyDetailResponse>(`/api/strategies/${id}`),
   createStrategy: (payload: {
     name: string;
