@@ -120,29 +120,29 @@ export function EdgeEquityChart({
       width: container.clientWidth || 760,
       height: 356,
       layout: {
-        background: { type: ColorType.Solid, color: "transparent" },
-        textColor: "#687385",
+        background: { type: ColorType.Solid, color: "#0D0F12" },
+        textColor: "#87909B",
         fontFamily: "JetBrains Mono, ui-monospace, monospace",
         fontSize: 11,
         attributionLogo: false,
       },
       grid: {
-        vertLines: { color: "rgba(255, 255, 255, 0.03)" },
-        horzLines: { color: "rgba(255, 255, 255, 0.045)" },
+        vertLines: { visible: false },
+        horzLines: { color: "rgba(255, 255, 255, 0.04)", style: LineStyle.Dashed },
       },
       crosshair: {
         mode: CrosshairMode.Normal,
         vertLine: {
-          color: "rgba(255, 255, 255, 0.24)",
+          color: "rgba(255, 255, 255, 0.22)",
           width: 1,
           style: LineStyle.Dashed,
-          labelBackgroundColor: "#1b2028",
+          labelBackgroundColor: "#202327",
         },
         horzLine: {
-          color: "rgba(255, 255, 255, 0.18)",
+          color: "rgba(255, 255, 255, 0.16)",
           width: 1,
           style: LineStyle.Dashed,
-          labelBackgroundColor: "#1b2028",
+          labelBackgroundColor: "#202327",
         },
       },
       rightPriceScale: {

@@ -190,44 +190,17 @@ export function BacktestPanel({
     Math.abs(latestOOSRun.metrics.is_ratio - isRatio) > 0.01;
 
   return (
-    <div className="sd-shell">
-      {/* Left Caliber-Style Strategy Analysis Rail */}
-      <aside className="sd-rail" aria-label="策略分析导航">
-        <div className="sd-rail-top">
-          <button type="button" className="sd-back-btn" onClick={onBackToHub}>
-            <ArrowLeft size={13} /> 返回策略总览
-          </button>
-
-          <div className="sd-identity">
-            <div className="sd-id-badges mono">
-              <span
-                className={`badge ${
-                  strategy.market_type === "futures" ? "badge-futures" : "badge-crypto"
-                }`}
-              >
-                {strategy.symbol}
-              </span>
-              <span className="badge badge-neutral">{strategy.timeframe}</span>
-              {selectedRun && (
-                <span className={`oos-mode-pill ${activeSplitMode}`}>
-                  v{selectedRun.version} · {activeSplitMode.toUpperCase()}
-                </span>
-              )}
-            </div>
-            <h1 className="sd-strat-name" title={strategy.name}>
-              {strategy.name}
-            </h1>
-            {m?.engine && (
-              <div className="sd-engine-tag mono">{m.engine}</div>
-            )}
-          </div>
-
+    <div className="vs-shell">
+      {/* Single-Line Sub-Header (Zero Nested Left Sidebar!) */}
+      <header className="vs-subbar">
+        <div className="vs-subbar-left">
           {strategies.length > 1 && (
             <select
-              className="sd-switcher-select"
+              className="ef-input"
               value={strategy.id}
               onChange={(e) => onSelectStrategy(e.target.value)}
               aria-label="切换策略"
+              style={{ width: 220, height: 32, fontSize: 12.5, padding: "0 10px", borderRadius: 7 }}
             >
               {strategies.map((s) => (
                 <option key={s.id} value={s.id}>
@@ -236,274 +209,101 @@ export function BacktestPanel({
               ))}
             </select>
           )}
+
+          <nav className="vs-tabs" aria-label="策略分析视图">
+            <button type="button" className={`vs-tab ${tab === "overview" ? "active" : ""}`} onClick={() => setTab("overview")}>
+              总览
+            </button>
+            <button type="button" className={`vs-tab ${tab === "diagnostics" ? "active" : ""}`} onClick={() => setTab("diagnostics")}>
+              反事实诊断
+            </button>
+            <button type="button" className={`vs-tab ${tab === "matrix" ? "active" : ""}`} onClick={() => setTab("matrix")}>
+              统计矩阵
+            </button>
+            <button type="button" className={`vs-tab ${tab === "trades" ? "active" : ""}`} onClick={() => setTab("trades")}>
+              交易明细 <span className="vs-tab-count mono">{selectedRun?.trades?.length ?? 0}</span>
+            </button>
+            <button type="button" className={`vs-tab ${tab === "code" ? "active" : ""}`} onClick={() => setTab("code")}>
+              策略代码
+            </button>
+            <button type="button" className={`vs-tab ${tab === "history" ? "active" : ""}`} onClick={() => setTab("history")}>
+              历史 <span className="vs-tab-count mono">{runs.length}</span>
+            </button>
+          </nav>
         </div>
 
-        {/* Vertical Editorial Section Nav */}
-        <nav className="sd-nav">
-          <div className="sd-nav-group-label">ANALYSIS</div>
-          <button
-            type="button"
-            className={`sd-nav-item ${tab === "overview" ? "active" : ""}`}
-            onClick={() => setTab("overview")}
-          >
-            <Activity size={15} />
-            <div className="sd-nav-text">
-              <span>总览与裁决</span>
-              <small>显著性检验与净值曲线</small>
-            </div>
-          </button>
-
-          <button
-            type="button"
-            className={`sd-nav-item ${tab === "diagnostics" ? "active" : ""}`}
-            onClick={() => setTab("diagnostics")}
-          >
-            <Microscope size={15} />
-            <div className="sd-nav-text">
-              <span>反事实诊断</span>
-              <small>净R · 体制切片 · 扫损率</small>
-            </div>
-          </button>
-
-          <button
-            type="button"
-            className={`sd-nav-item ${tab === "matrix" ? "active" : ""}`}
-            onClick={() => setTab("matrix")}
-          >
-            <Grid3X3 size={15} />
-            <div className="sd-nav-text">
-              <span>统计矩阵</span>
-              <small>15 项风控与月度分布</small>
-            </div>
-          </button>
-
-          <button
-            type="button"
-            className={`sd-nav-item ${tab === "trades" ? "active" : ""}`}
-            onClick={() => setTab("trades")}
-          >
-            <ListOrdered size={15} />
-            <div className="sd-nav-text">
-              <span>
-                交易明细{" "}
-                {selectedRun?.trades ? (
-                  <em className="mono sd-nav-count">{selectedRun.trades.length}</em>
-                ) : null}
-              </span>
-              <small>逐笔开平仓与手续费</small>
-            </div>
-          </button>
-
-          <div className="sd-nav-group-label" style={{ marginTop: 10 }}>
-            WORKSPACE
-          </div>
-          <button
-            type="button"
-            className={`sd-nav-item ${tab === "code" ? "active" : ""}`}
-            onClick={() => setTab("code")}
-          >
-            <Code2 size={15} />
-            <div className="sd-nav-text">
-              <span>策略代码</span>
-              <small>FastVector / Backtrader</small>
-            </div>
-          </button>
-
-          <button
-            type="button"
-            className={`sd-nav-item ${tab === "history" ? "active" : ""}`}
-            onClick={() => setTab("history")}
-          >
-            <History size={15} />
-            <div className="sd-nav-text">
-              <span>
-                历史版本 <em className="mono sd-nav-count">{runs.length}</em>
-              </span>
-              <small>IS / OOS / FULL 演进</small>
-            </div>
-          </button>
-        </nav>
-
-        {/* Bottom Specs & Delete */}
-        <div className="sd-rail-foot mono">
-          <div className="sd-spec-grid">
-            <div>
-              <span>初始资金</span>
-              <strong>{fmtUsd(strategy.initial_capital)}</strong>
-            </div>
-            <div>
-              <span>{strategy.market_type === "futures" ? "合约乘数" : "默认仓位"}</span>
-              <strong>
-                {strategy.market_type === "futures"
-                  ? `$${strategy.point_value}/pt`
-                  : `${Math.round(strategy.position_size * 100)}%`}
-              </strong>
-            </div>
-            <div>
-              <span>手续费</span>
-              <strong>
-                {strategy.market_type === "futures"
-                  ? `$${strategy.commission}/手`
-                  : `${(strategy.commission * 100).toFixed(2)}%`}
-              </strong>
-            </div>
-            <div>
-              <span>滑点</span>
-              <strong>
-                {strategy.market_type === "futures"
-                  ? `${strategy.slippage} pt`
-                  : `${(strategy.slippage * 100).toFixed(2)}%`}
-              </strong>
-            </div>
-          </div>
-
-          <button type="button" className="sd-delete-btn" onClick={onDeleteStrategy}>
-            <Trash2 size={13} /> 删除此策略
-          </button>
-        </div>
-      </aside>
-
-      {/* Main Content Stage */}
-      <section className="sd-stage">
-        {/* Single Unified Telemetry + 3-Step Pipeline Header */}
-        <header className="sd-topbar">
-          <div className="sd-step-pills">
+        <div className="vs-subbar-right">
+          <div className="desk-seg mono">
             <button
               type="button"
-              className={`sd-step-pill is ${activeSplitMode === "is" ? "active" : ""}`}
+              className={`desk-seg-btn ${activeSplitMode === "is" ? "active" : ""}`}
               onClick={() =>
                 latestISRun
                   ? onSelectRun(latestISRun.id)
                   : activeCode.trim() && onRunManualCode(activeCode, "is", isRatio)
               }
             >
-              <span className="sd-step-dot is" />
-              <span>IS {isPct}%</span>
-              {latestISRun && (
-                <strong
-                  className={`mono ${
-                    (latestISRun.metrics.total_return_pct ?? 0) >= 0 ? "text-emerald" : "text-crimson"
-                  }`}
-                >
-                  {fmtSigned(latestISRun.metrics.total_return_pct, "%", 1)}
-                </strong>
-              )}
+              IS {isPct}%
             </button>
-
             <button
               type="button"
-              className={`sd-step-pill oos ${activeSplitMode === "oos" ? "active" : ""}`}
+              className={`desk-seg-btn ${activeSplitMode === "oos" ? "active" : ""}`}
               onClick={() =>
                 latestOOSRun
                   ? onSelectRun(latestOOSRun.id)
                   : activeCode.trim() && onRunManualCode(activeCode, "oos", isRatio)
               }
             >
-              <span className="sd-step-dot oos" />
-              <span>OOS {oosPct}%</span>
-              {latestOOSRun ? (
-                <strong
-                  className={`mono ${
-                    (latestOOSRun.metrics.total_return_pct ?? 0) >= 0 ? "text-emerald" : "text-crimson"
-                  }`}
-                >
-                  {fmtSigned(latestOOSRun.metrics.total_return_pct, "%", 1)}
-                  {oosStale && <em className="text-amber" style={{ fontStyle: "normal", marginLeft: 4 }}>!</em>}
-                </strong>
-              ) : (
-                <span className="text-muted">未测</span>
-              )}
+              OOS {oosPct}%{oosStale ? " !" : ""}
             </button>
-
             <button
               type="button"
-              className={`sd-step-pill full ${activeSplitMode === "full" ? "active" : ""}`}
+              className={`desk-seg-btn ${activeSplitMode === "full" ? "active" : ""}`}
               onClick={() =>
                 latestFullRun
                   ? onSelectRun(latestFullRun.id)
                   : activeCode.trim() && onRunManualCode(activeCode, "full", isRatio)
               }
             >
-              <span className="sd-step-dot full" />
-              <span>FULL</span>
-              {latestFullRun ? (
-                <strong
-                  className={`mono ${
-                    (latestFullRun.metrics.total_return_pct ?? 0) >= 0 ? "text-emerald" : "text-crimson"
-                  }`}
-                >
-                  {fmtSigned(latestFullRun.metrics.total_return_pct, "%", 1)}
-                </strong>
-              ) : (
-                <span className="text-muted">未测</span>
-              )}
+              FULL
             </button>
-
-            <div className="oos-ratio-seg mono" title="切换 IS / OOS 切分比例并自动重跑 IS">
-              {[0.7, 0.75, 0.8].map((r) => (
-                <button
-                  key={r}
-                  type="button"
-                  disabled={runningManual}
-                  className={isRatio === r ? "active" : ""}
-                  onClick={() => {
-                    onChangeIsRatio(r);
-                    if (activeCode.trim()) onRunManualCode(activeCode, "is", r);
-                  }}
-                >
-                  {Math.round(r * 100)}/{Math.round((1 - r) * 100)}
-                </button>
-              ))}
-            </div>
           </div>
 
-          <div className="sd-topbar-right">
-            {m && selectedRun?.status === "success" && (
-              <div className="sd-live-ticker mono">
-                <span>
-                  SR <strong>{(m.sharpe_ratio ?? 0).toFixed(2)}</strong>
-                </span>
-                <span>
-                  DD <strong className="text-crimson">{(m.max_drawdown_pct ?? 0).toFixed(1)}%</strong>
-                </span>
-                <span>
-                  TRADES <strong>{m.total_trades ?? 0}</strong>
-                </span>
-              </div>
-            )}
+          <button
+            type="button"
+            className="btn-oos"
+            style={{ padding: "5px 11px", fontSize: 12 }}
+            disabled={runningManual || !activeCode.trim()}
+            onClick={() => onRunManualCode(activeCode, "oos", isRatio)}
+          >
+            <Play size={12} /> {runningManual ? "运行中..." : latestOOSRun ? "重跑 OOS" : "盲测 OOS"}
+          </button>
 
-            <button
-              type="button"
-              className="btn-oos"
-              style={{ padding: "5px 11px", fontSize: 12 }}
-              disabled={runningManual || !activeCode.trim()}
-              onClick={() => onRunManualCode(activeCode, "oos", isRatio)}
-            >
-              <Play size={12} /> {runningManual ? "运行中..." : latestOOSRun ? "重跑 OOS" : "盲测 OOS"}
-            </button>
+          <button
+            type="button"
+            className="btn-full"
+            style={{ padding: "5px 11px", fontSize: 12 }}
+            disabled={runningManual || !activeCode.trim()}
+            onClick={() => onRunManualCode(activeCode, "full", isRatio)}
+          >
+            <Play size={12} /> 全样本
+          </button>
 
-            <button
-              type="button"
-              className="btn-full"
-              style={{ padding: "5px 11px", fontSize: 12 }}
-              disabled={runningManual || !activeCode.trim()}
-              onClick={() => onRunManualCode(activeCode, "full", isRatio)}
-            >
-              <Play size={12} /> 全样本
-            </button>
+          <button
+            type="button"
+            className="btn-ghost"
+            style={{ padding: "5px 7px", color: "var(--crimson)" }}
+            title="删除此策略"
+            aria-label="删除此策略"
+            onClick={onDeleteStrategy}
+          >
+            <Trash2 size={14} />
+          </button>
+        </div>
+      </header>
 
-            {!copilotOpen && (
-              <button
-                type="button"
-                className="btn-secondary"
-                style={{ padding: "5px 10px", fontSize: 12 }}
-                onClick={onToggleCopilot}
-              >
-                <PanelRightOpen size={14} /> AI 副驾驶
-              </button>
-            )}
-          </div>
-        </header>
+      {/* Main Content Stage */}
+      <section className="sd-stage" style={{ flex: 1, minHeight: 0 }}>
 
         {/* Live Backtest Progress Bar */}
         {runningManual && (
@@ -577,304 +377,326 @@ export function BacktestPanel({
             </div>
           )}
 
-          {/* TAB 1: OVERVIEW & VERDICT */}
+          {/* TAB 1: SHIFTR-INSPIRED MODERN MATTE DARK DASHBOARD */}
           {tab === "overview" && selectedRun && selectedRun.status === "success" && analytics && (
-            <>
-              {/* Compact 3-Step Generalization Comparison Strip */}
-              <div className="sd-gen-strip mono">
-                <div
-                  className={`sd-gen-col ${activeSplitMode === "is" ? "active is" : ""}`}
-                  onClick={() => latestISRun && onSelectRun(latestISRun.id)}
-                >
-                  <div className="sd-gen-head">
-                    <span className="text-emerald">STEP 1 · IS 样本内 ({isPct}%)</span>
-                    <button
-                      type="button"
-                      className="sd-mini-run"
-                      disabled={runningManual || !activeCode.trim()}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onRunManualCode(activeCode, "is", isRatio);
-                      }}
-                    >
-                      重跑
-                    </button>
-                  </div>
-                  {latestISRun ? (
-                    <div className="sd-gen-vals">
-                      <strong
-                        className={
-                          (latestISRun.metrics.total_return_pct ?? 0) >= 0 ? "text-emerald" : "text-crimson"
-                        }
-                      >
-                        {fmtSigned(latestISRun.metrics.total_return_pct, "%")}
-                      </strong>
-                      <span>SR {latestISRun.metrics.sharpe_ratio?.toFixed(2)}</span>
-                      <span className="text-crimson">DD {latestISRun.metrics.max_drawdown_pct?.toFixed(1)}%</span>
-                      <span className="text-muted">
-                        {(latestISRun.metrics.is_start_date || latestISRun.metrics.start_date || "").slice(0, 10)} →{" "}
-                        {(latestISRun.metrics.is_end_date || latestISRun.metrics.end_date || "").slice(0, 10)}
-                      </span>
-                    </div>
-                  ) : (
-                    <div className="sd-gen-empty">尚未运行 IS 样本内回测</div>
-                  )}
-                </div>
-
-                <div
-                  className={`sd-gen-col ${activeSplitMode === "oos" ? "active oos" : ""}`}
-                  onClick={() => latestOOSRun && onSelectRun(latestOOSRun.id)}
-                >
-                  <div className="sd-gen-head">
-                    <span style={{ color: "#c084fc", whiteSpace: "nowrap" }}>
-                      STEP 2 · OOS ({oosPct}%)
-                      {oosStale && (
-                        <em className="text-amber" style={{ fontStyle: "normal", marginLeft: 5 }}>
-                          旧比例
-                        </em>
-                      )}
-                    </span>
-                    <button
-                      type="button"
-                      className="sd-mini-run"
-                      disabled={runningManual || !activeCode.trim()}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onRunManualCode(activeCode, "oos", isRatio);
-                      }}
-                    >
-                      {latestOOSRun ? "重跑" : "运行"}
-                    </button>
-                  </div>
-                  {latestOOSRun ? (
-                    <div className="sd-gen-vals">
-                      <strong
-                        className={
-                          (latestOOSRun.metrics.total_return_pct ?? 0) >= 0 ? "text-emerald" : "text-crimson"
-                        }
-                      >
-                        {fmtSigned(latestOOSRun.metrics.total_return_pct, "%")}
-                      </strong>
-                      <span>SR {latestOOSRun.metrics.sharpe_ratio?.toFixed(2)}</span>
-                      <span className="text-crimson">DD {latestOOSRun.metrics.max_drawdown_pct?.toFixed(1)}%</span>
-                      <span className="text-muted">
-                        {(latestOOSRun.metrics.start_date || "").slice(0, 10)} →{" "}
-                        {(latestOOSRun.metrics.end_date || "").slice(0, 10)}
-                      </span>
-                    </div>
-                  ) : (
-                    <div className="sd-gen-empty">点击「运行」验证后 {oosPct}% 保留样本泛化力</div>
-                  )}
-                </div>
-
-                <div
-                  className={`sd-gen-col ${activeSplitMode === "full" ? "active full" : ""}`}
-                  onClick={() => latestFullRun && onSelectRun(latestFullRun.id)}
-                >
-                  <div className="sd-gen-head">
-                    <span style={{ color: "#38bdf8" }}>STEP 3 · FULL 全样本 (100%)</span>
-                    <button
-                      type="button"
-                      className="sd-mini-run"
-                      disabled={runningManual || !activeCode.trim()}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onRunManualCode(activeCode, "full", isRatio);
-                      }}
-                    >
-                      {latestFullRun ? "重跑" : "运行"}
-                    </button>
-                  </div>
-                  {latestFullRun ? (
-                    <div className="sd-gen-vals">
-                      <strong
-                        className={
-                          (latestFullRun.metrics.total_return_pct ?? 0) >= 0 ? "text-emerald" : "text-crimson"
-                        }
-                      >
-                        {fmtSigned(latestFullRun.metrics.total_return_pct, "%")}
-                      </strong>
-                      <span>SR {latestFullRun.metrics.sharpe_ratio?.toFixed(2)}</span>
-                      <span className="text-crimson">DD {latestFullRun.metrics.max_drawdown_pct?.toFixed(1)}%</span>
-                      <span className="text-muted">
-                        {(latestFullRun.metrics.start_date || "").slice(0, 10)} →{" "}
-                        {(latestFullRun.metrics.end_date || "").slice(0, 10)}
-                      </span>
-                    </div>
-                  ) : (
-                    <div className="sd-gen-empty">全周期 100% 数据完整净值复盘</div>
-                  )}
-                </div>
-              </div>
-
-              {/* Caliber-Inspired Statistical Verdict Hero Card */}
-              <div className={`cal-verdict-hero ${analytics.verdictLevel}`}>
-                <div className="cal-hero-top-meta mono">
-                  <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
-                    <span className={`oos-mode-pill ${activeSplitMode}`}>
-                      {activeSplitMode === "oos"
-                        ? "OOS 样本外盲测"
-                        : activeSplitMode === "is"
-                        ? "IS 样本内研发"
-                        : "FULL 全样本"}
-                    </span>
-                    TRACK RECORD · {strategy.symbol} ({strategy.timeframe})
-                  </span>
-                  <span>
-                    {analytics.tradeCount} 笔成交 · {m?.start_date?.slice(0, 16)} → {m?.end_date?.slice(0, 16)}
-                  </span>
-                </div>
-
-                <div className="cal-hero-grid">
-                  <div className="cal-hero-left">
-                    <div className="cal-eyebrow">NET RESULT</div>
-                    <div
-                      className={`cal-net-big mono ${
-                        (m?.total_return_pct ?? 0) >= 0 ? "text-emerald" : "text-crimson"
-                      }`}
-                    >
+            <div className="vs-body" style={{ padding: 0 }}>
+              {/* Row 1: 3 Hero Balance / Performance Cards (Shiftr Top Row) */}
+              <div className="sh-top-grid">
+                <div className="sh-card">
+                  <div className="sh-card-head">
+                    <span className="sh-card-title">期末净值 · {activeSplitMode.toUpperCase()} v{selectedRun.version}</span>
+                    <span className={`sh-delta-pill mono ${(m?.total_return_pct ?? 0) < 0 ? "neg" : ""}`}>
                       {fmtSigned(m?.total_return_pct, "%")}
-                    </div>
-                    <div className="cal-net-sub mono">
-                      净盈亏 {fmtUsd(m?.net_pnl)} · 初始 {fmtUsd(strategy.initial_capital)}
+                    </span>
+                  </div>
+                  <div className="sh-hero-num mono">
+                    {fmtUsd(m?.final_equity ?? strategy.initial_capital + (m?.net_pnl ?? 0))}
+                  </div>
+                  <div className="sh-card-foot mono">
+                    <span>净盈亏 {fmtUsd(m?.net_pnl)}</span>
+                    <span>初始 {fmtUsd(strategy.initial_capital)}</span>
+                  </div>
+                </div>
+
+                <div className="sh-card">
+                  <div className="sh-card-head">
+                    <span className="sh-card-title">夏普比率 · 统计显著性</span>
+                    <span className={`sh-delta-pill mono ${analytics.verdictLevel === "proven" ? "" : analytics.verdictLevel === "promising" ? "warm" : "neg"}`}>
+                      {analytics.verdictLevel === "proven" ? "优势成立" : analytics.verdictLevel === "promising" ? "样本积累" : "待验证"}
+                    </span>
+                  </div>
+                  <div className="sh-hero-num mono">
+                    {(m?.sharpe_ratio ?? 0).toFixed(2)}
+                  </div>
+                  <div className="sh-card-foot mono">
+                    <span>t-stat {analytics.tStat.toFixed(2)}</span>
+                    <span>{analytics.tradeCount} / {analytics.tradesNeeded} 达标笔数</span>
+                  </div>
+                </div>
+
+                <div className="sh-card">
+                  <div className="sh-card-head">
+                    <span className="sh-card-title">盈利因子 (PF) · 盈亏比</span>
+                    <span className="sh-delta-pill warm mono">
+                      Payoff {analytics.payoffRatio.toFixed(2)}×
+                    </span>
+                  </div>
+                  <div className="sh-hero-num mono">
+                    {(m?.profit_factor ?? 0).toFixed(2)}
+                  </div>
+                  <div className="sh-card-foot mono">
+                    <span>胜率 {(m?.win_rate_pct ?? 0).toFixed(1)}%</span>
+                    <span className="text-crimson">最大回撤 {(m?.max_drawdown_pct ?? 0).toFixed(2)}%</span>
+                  </div>
+                </div>
+              </div>
+
+              {/* Row 2: Shiftr 2-Column Asymmetric Main Grid */}
+              <div className="sh-main-grid">
+                {/* Left Column: Recent Executions (2x2 Mini-Cards) + IS/OOS/FULL Stages */}
+                <div className="sh-col">
+                  <div className="sh-card">
+                    <div className="sh-card-head">
+                      <span className="sh-card-title" style={{ color: "#ECEEF0", fontWeight: 500 }}>
+                        最近成交记录（点击看 K 线）
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setTab("trades")}
+                        className="mono"
+                        style={{ background: "transparent", border: "none", color: "#e5a95c", fontSize: 11.5, cursor: "pointer" }}
+                      >
+                        全部 {selectedRun.trades.length} 笔 →
+                      </button>
                     </div>
 
-                    <div className="cal-kv-list mono">
-                      <div className="cal-kv">
-                        <span>单笔期望 (Expectancy)</span>
-                        <strong className={(m?.expectancy ?? 0) >= 0 ? "text-emerald" : "text-crimson"}>
-                          {fmtUsd(m?.expectancy)}
-                        </strong>
-                      </div>
-                      <div className="cal-kv">
-                        <span>
-                          胜率 <em className="text-muted">(平衡 {analytics.breakevenWinRatePct.toFixed(1)}%)</em>
-                        </span>
-                        <strong>{(m?.win_rate_pct ?? 0).toFixed(1)}%</strong>
-                      </div>
-                      <div className="cal-kv">
-                        <span>盈亏比 (Payoff)</span>
-                        <strong>{analytics.payoffRatio.toFixed(2)}×</strong>
-                      </div>
+                    <div className="sh-tx-grid mono">
+                      {selectedRun.trades.slice(-6).reverse().map((tr, idx) => {
+                        const origIdx = selectedRun.trades.length - 1 - idx;
+                        const isWin = tr.net_pnl >= 0;
+                        return (
+                          <button
+                            key={`${tr.entry_time}-${origIdx}`}
+                            type="button"
+                            className="sh-tx-card"
+                            onClick={() => setActiveTradeIdx(origIdx)}
+                          >
+                            <div className="sh-tx-top">
+                              <span style={{ color: tr.side === "LONG" ? "#2dd4bf" : "#fb7185", fontWeight: 500 }}>
+                                {tr.side}
+                              </span>
+                              <span>{tr.entry_time.slice(5, 16)}</span>
+                            </div>
+                            <div className={`sh-tx-pnl ${isWin ? "text-emerald" : "text-crimson"}`}>
+                              {tr.net_pnl >= 0 ? "+" : ""}{fmtUsd(tr.net_pnl)}
+                            </div>
+                            <div className="sh-tx-meta">
+                              <span>{tr.qty} 手</span>
+                              <span>{tr.r_multiple !== undefined ? `${tr.r_multiple >= 0 ? "+" : ""}${tr.r_multiple.toFixed(2)}R` : `${tr.bars_held} 根`}</span>
+                            </div>
+                          </button>
+                        );
+                      })}
                     </div>
                   </div>
 
-                  <div className="cal-hero-gauge">
-                    <svg viewBox="0 0 124 124" width="122" height="122">
-                      <circle
-                        cx="62"
-                        cy="62"
-                        r={ringRadius}
-                        fill="none"
-                        stroke="rgba(255,255,255,0.08)"
-                        strokeWidth="6.5"
-                      />
-                      <circle
-                        cx="62"
-                        cy="62"
-                        r={ringRadius}
-                        fill="none"
-                        stroke={
-                          analytics.verdictLevel === "proven"
-                            ? "#10b981"
-                            : analytics.verdictLevel === "promising"
-                            ? "#f59e0b"
-                            : "#ef4444"
-                        }
-                        strokeWidth="6.5"
-                        strokeLinecap="round"
-                        strokeDasharray={ringCirc}
-                        strokeDashoffset={ringOffset}
-                        transform="rotate(-90 62 62)"
-                      />
-                      <text
-                        x="62"
-                        y="56"
-                        textAnchor="middle"
-                        fill="#f2f4f7"
-                        fontSize="20"
-                        fontWeight="700"
-                        fontFamily="JetBrains Mono, monospace"
-                      >
-                        {analytics.tradesNeeded}
-                      </text>
-                      <text x="62" y="71" textAnchor="middle" fill="#687385" fontSize="8.5">
-                        达标门槛
-                      </text>
-                      <text
-                        x="62"
-                        y="85"
-                        textAnchor="middle"
-                        fill="#9ba4b4"
-                        fontSize="9.5"
-                        fontFamily="JetBrains Mono, monospace"
-                      >
-                        当前 {analytics.tradeCount} 笔
-                      </text>
-                    </svg>
-                    <div
-                      className="mono"
-                      style={{
-                        fontSize: 11,
-                        color:
-                          analytics.verdictLevel === "proven" ? "var(--emerald)" : "var(--text-muted)",
-                      }}
-                    >
-                      {analytics.tradeCount >= analytics.tradesNeeded
-                        ? `超出门槛 +${analytics.tradeCount - analytics.tradesNeeded} 笔`
-                        : `t-stat ${analytics.tStat.toFixed(2)}`}
+                  {/* IS / OOS / FULL Generalization Stages */}
+                  <div className="sh-card">
+                    <div className="sh-card-head">
+                      <span className="sh-card-title" style={{ color: "#ECEEF0", fontWeight: 500 }}>
+                        IS → OOS → FULL 泛化验证
+                      </span>
+                      <span className="mono text-muted" style={{ fontSize: 11.5 }}>
+                        切分 {isPct}/{oosPct}
+                      </span>
                     </div>
-                  </div>
+                    <div className="sh-stage-list mono">
+                      <div
+                        className={`sh-stage-row ${activeSplitMode === "is" ? "active" : ""}`}
+                        onClick={() => latestISRun && onSelectRun(latestISRun.id)}
+                      >
+                        <div>
+                          <div style={{ fontSize: 12, color: "#2dd4bf" }}>IS 样本内 ({isPct}%)</div>
+                          <div style={{ fontSize: 11, color: "#8e95a2" }}>
+                            {latestISRun ? `SR ${latestISRun.metrics.sharpe_ratio?.toFixed(2)} · DD ${latestISRun.metrics.max_drawdown_pct?.toFixed(1)}%` : "尚未运行"}
+                          </div>
+                        </div>
+                        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                          {latestISRun && (
+                            <span className={(latestISRun.metrics.total_return_pct ?? 0) >= 0 ? "text-emerald" : "text-crimson"}>
+                              {fmtSigned(latestISRun.metrics.total_return_pct, "%")}
+                            </span>
+                          )}
+                          <button
+                            type="button"
+                            className="sd-mini-run"
+                            disabled={runningManual || !activeCode.trim()}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onRunManualCode(activeCode, "is", isRatio);
+                            }}
+                          >
+                            重跑
+                          </button>
+                        </div>
+                      </div>
 
-                  <div className="cal-hero-verdict">
-                    <div className="cal-eyebrow">VERDICT · 统计裁决</div>
-                    <h3 className={`cal-verdict-title ${analytics.verdictLevel}`}>
-                      {analytics.verdictTitle}
-                    </h3>
-                    <p className="cal-verdict-desc">{analytics.verdictSummary}</p>
+                      <div
+                        className={`sh-stage-row ${activeSplitMode === "oos" ? "active" : ""}`}
+                        onClick={() => latestOOSRun && onSelectRun(latestOOSRun.id)}
+                      >
+                        <div>
+                          <div style={{ fontSize: 12, color: "#e5a95c" }}>OOS 样本外 ({oosPct}%)</div>
+                          <div style={{ fontSize: 11, color: "#8e95a2" }}>
+                            {latestOOSRun ? `SR ${latestOOSRun.metrics.sharpe_ratio?.toFixed(2)} · DD ${latestOOSRun.metrics.max_drawdown_pct?.toFixed(1)}%` : "点击右侧盲测"}
+                          </div>
+                        </div>
+                        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                          {latestOOSRun && (
+                            <span className={(latestOOSRun.metrics.total_return_pct ?? 0) >= 0 ? "text-emerald" : "text-crimson"}>
+                              {fmtSigned(latestOOSRun.metrics.total_return_pct, "%")}
+                            </span>
+                          )}
+                          <button
+                            type="button"
+                            className="sd-mini-run"
+                            disabled={runningManual || !activeCode.trim()}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onRunManualCode(activeCode, "oos", isRatio);
+                            }}
+                          >
+                            {latestOOSRun ? "重跑" : "运行"}
+                          </button>
+                        </div>
+                      </div>
 
-                    <div className="cal-next-action">
-                      <div className="cal-next-label">NEXT ACTION</div>
-                      <p>{analytics.nextAction}</p>
-                      <div style={{ display: "flex", gap: 8, marginTop: 8 }}>
-                        <button
-                          type="button"
-                          className="btn-secondary"
-                          style={{ padding: "5px 11px", fontSize: 12 }}
-                          onClick={() => setTab("matrix")}
-                        >
-                          查看 15 项统计矩阵 <ArrowRight size={13} />
-                        </button>
-                        <button
-                          type="button"
-                          className="btn-ghost"
-                          style={{ padding: "5px 10px", fontSize: 12 }}
-                          onClick={() => setTab("trades")}
-                        >
-                          逐笔成交 ({selectedRun.trades.length})
-                        </button>
+                      <div
+                        className={`sh-stage-row ${activeSplitMode === "full" ? "active" : ""}`}
+                        onClick={() => latestFullRun && onSelectRun(latestFullRun.id)}
+                      >
+                        <div>
+                          <div style={{ fontSize: 12, color: "#f3f4f6" }}>FULL 全样本 (100%)</div>
+                          <div style={{ fontSize: 11, color: "#8e95a2" }}>
+                            {latestFullRun ? `SR ${latestFullRun.metrics.sharpe_ratio?.toFixed(2)} · DD ${latestFullRun.metrics.max_drawdown_pct?.toFixed(1)}%` : "点击右侧运行"}
+                          </div>
+                        </div>
+                        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                          {latestFullRun && (
+                            <span className={(latestFullRun.metrics.total_return_pct ?? 0) >= 0 ? "text-emerald" : "text-crimson"}>
+                              {fmtSigned(latestFullRun.metrics.total_return_pct, "%")}
+                            </span>
+                          )}
+                          <button
+                            type="button"
+                            className="sd-mini-run"
+                            disabled={runningManual || !activeCode.trim()}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onRunManualCode(activeCode, "full", isRatio);
+                            }}
+                          >
+                            {latestFullRun ? "重跑" : "运行"}
+                          </button>
+                        </div>
                       </div>
                     </div>
                   </div>
                 </div>
 
-                {/* TradingView-Grade Equity & Drawdown Chart */}
-                <EdgeEquityChart
-                  run={selectedRun}
-                  analytics={analytics}
-                  initialCapital={strategy.initial_capital}
-                />
+                {/* Right Column: Hero OpenMarket Carbon Equity Chart + Twin Validation Cards */}
+                <div className="sh-col">
+                  <div className="sh-card" style={{ padding: "16px 18px 12px" }}>
+                    <div className="sh-card-head">
+                      <div>
+                        <span className="sh-card-title" style={{ color: "#ECEEF0", fontWeight: 500 }}>
+                          策略净值与水下回撤曲线
+                        </span>
+                        <span className="mono text-muted" style={{ fontSize: 11.5, marginLeft: 10 }}>
+                          {strategy.symbol} · {strategy.timeframe} · {m?.start_date?.slice(0, 10)} → {m?.end_date?.slice(0, 10)}
+                        </span>
+                      </div>
+                      <span className="mono text-muted" style={{ fontSize: 11.5 }}>
+                        单笔期望 <strong className={(m?.expectancy ?? 0) >= 0 ? "text-emerald" : "text-crimson"}>{fmtUsd(m?.expectancy)}</strong>
+                      </span>
+                    </div>
+
+                    <EdgeEquityChart
+                      run={selectedRun}
+                      analytics={analytics}
+                      initialCapital={strategy.initial_capital}
+                    />
+                  </div>
+
+                  {/* Twin Institutional Validation Cards (Matching Shiftr Bottom-Right Twin Cards) */}
+                  <div className="sh-twin-grid mono">
+                    <div className="sh-card">
+                      <div className="sh-card-head">
+                        <span className="sh-card-title" style={{ color: "#ECEEF0", fontWeight: 500 }}>DSR &amp; CPCV 统计验真</span>
+                        <span className="sh-delta-pill">
+                          {m?.validation?.dsr ? `DSR ${m.validation.dsr.dsr_pct.toFixed(1)}%` : `t=${analytics.tStat.toFixed(2)}`}
+                        </span>
+                      </div>
+                      <div className="sh-bar-row">
+                        <div className="sh-bar-top">
+                          <span>DSR 多重检验 (N={m?.validation?.dsr?.n_trials ?? 1})</span>
+                          <span style={{ color: "#e5a95c" }}>{m?.validation?.dsr ? `${m.validation.dsr.dsr_pct.toFixed(1)}%` : "—"}</span>
+                        </div>
+                        <div className="sh-bar-track">
+                          <div className="sh-bar-fill" style={{ width: `${Math.min(100, m?.validation?.dsr?.dsr_pct ?? 0)}%` }} />
+                        </div>
+                      </div>
+                      <div className="sh-bar-row">
+                        <div className="sh-bar-top">
+                          <span>CPCV 正夏普路径 ({m?.validation?.cpcv?.n_paths ?? 15} 路径)</span>
+                          <span className="text-emerald">
+                            {m?.validation?.cpcv?.available ? `${m.validation.cpcv.positive_oos_ratio_pct.toFixed(0)}% · SR ${m.validation.cpcv.oos_sharpe_median.toFixed(2)}` : "—"}
+                          </span>
+                        </div>
+                        <div className="sh-bar-track">
+                          <div className="sh-bar-fill teal" style={{ width: `${Math.min(100, m?.validation?.cpcv?.positive_oos_ratio_pct ?? 0)}%` }} />
+                        </div>
+                      </div>
+                      <div className="sh-card-foot" style={{ paddingTop: 6 }}>
+                        <span>基准 SR {m?.validation?.dsr?.sr_benchmark_annualized?.toFixed(2) ?? "—"}</span>
+                        <span>PBO 代理 {m?.validation?.cpcv?.available ? `${m.validation.cpcv.pbo_pct.toFixed(0)}%` : "—"}</span>
+                      </div>
+                    </div>
+
+                    <div className="sh-card">
+                      <div className="sh-card-head">
+                        <span className="sh-card-title" style={{ color: "#ECEEF0", fontWeight: 500 }}>执行质量 · 队列敏感性</span>
+                        <span className="sh-delta-pill warm">
+                          {strategy.market_type === "futures" ? `$${strategy.point_value}/pt` : `${Math.round(strategy.position_size * 100)}%`}
+                        </span>
+                      </div>
+                      <div className="sh-bar-row">
+                        <div className="sh-bar-top">
+                          <span>Limit-TP 穿价留存率</span>
+                          <span className="text-emerald">
+                            {m?.validation?.queue_fill
+                              ? `${(100 - m.validation.queue_fill.exact_touch_pct).toFixed(0)}% (仅触价 ${m.validation.queue_fill.tp_exact_touch}/${m.validation.queue_fill.tp_total})`
+                              : "市价/全穿透"}
+                          </span>
+                        </div>
+                        <div className="sh-bar-track">
+                          <div
+                            className="sh-bar-fill teal"
+                            style={{ width: `${m?.validation?.queue_fill ? Math.max(0, 100 - m.validation.queue_fill.exact_touch_pct) : 100}%` }}
+                          />
+                        </div>
+                      </div>
+                      <div className="sh-bar-row">
+                        <div className="sh-bar-top">
+                          <span>胜率 vs 盈亏平衡</span>
+                          <span style={{ color: "#e5a95c" }}>
+                            {(m?.win_rate_pct ?? 0).toFixed(1)}% / {analytics.breakevenWinRatePct.toFixed(1)}%
+                          </span>
+                        </div>
+                        <div className="sh-bar-track">
+                          <div className="sh-bar-fill" style={{ width: `${Math.min(100, m?.win_rate_pct ?? 0)}%` }} />
+                        </div>
+                      </div>
+                      <div className="sh-card-foot" style={{ paddingTop: 6 }}>
+                        <span>50% 排队保守净利</span>
+                        <span className="text-emerald">
+                          {m?.validation?.queue_fill ? fmtUsd(m.validation.queue_fill.conservative_50pct_net_pnl) : fmtUsd(m?.net_pnl)}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                </div>
               </div>
 
-              {/* Below-the-fold Quick Statistical Matrix Preview on Overview too */}
-              <div className="sd-section-head">
-                <span className="sd-section-title">核心统计矩阵 (15 项指标)</span>
-                <span className="mono text-muted" style={{ fontSize: 11 }}>
-                  含实时滚动曲线与逐笔盈亏分布
+              {/* Below-the-fold Full 15-Metric Matrix */}
+              <div className="sd-section-head" style={{ marginTop: 4 }}>
+                <span className="sd-section-title">完整统计矩阵 (15 项指标)</span>
+                <span className="mono text-muted" style={{ fontSize: 11.5 }}>
+                  {analytics.verdictSummary}
                 </span>
               </div>
               {renderMatrix(m, analytics, selectedRun)}
-            </>
+            </div>
           )}
 
           {/* TAB 1.5: COUNTERFACTUAL DIAGNOSTICS & 5-REGIME SLICING */}
@@ -1056,7 +878,7 @@ export function BacktestPanel({
                           <th>市场体制 (Regime)</th>
                           <th>交易笔数</th>
                           <th>胜率</th>
-                          <th>盈亏比 (PF)</th>
+                          <th>盈利因子 (PF)</th>
                           <th>单笔期望 R</th>
                           <th>净盈亏</th>
                         </tr>

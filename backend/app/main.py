@@ -890,28 +890,274 @@ def get_trade_candles(
     sub_c = df["close"].to_numpy(dtype=np.float64, copy=False)[idx_arr]
     sub_v = df["volume"].to_numpy(dtype=np.float64, copy=False)[idx_arr]
 
+    has_mbo = "mbo_trade_buy_vol" in df.columns and "mbo_trade_sell_vol" in df.columns
+    if has_mbo:
+        sub_buy = df["mbo_trade_buy_vol"].to_numpy(dtype=np.float64, copy=False)[idx_arr]
+        sub_sell = df["mbo_trade_sell_vol"].to_numpy(dtype=np.float64, copy=False)[idx_arr]
+        sub_add_b = (
+            df["mbo_add_bid_vol"].to_numpy(dtype=np.float64, copy=False)[idx_arr]
+            if "mbo_add_bid_vol" in df.columns
+            else np.zeros_like(sub_v)
+        )
+        sub_add_a = (
+            df["mbo_add_ask_vol"].to_numpy(dtype=np.float64, copy=False)[idx_arr]
+            if "mbo_add_ask_vol" in df.columns
+            else np.zeros_like(sub_v)
+        )
+        sub_cxl_b = (
+            df["mbo_cancel_bid_vol"].to_numpy(dtype=np.float64, copy=False)[idx_arr]
+            if "mbo_cancel_bid_vol" in df.columns
+            else np.zeros_like(sub_v)
+        )
+        sub_cxl_a = (
+            df["mbo_cancel_ask_vol"].to_numpy(dtype=np.float64, copy=False)[idx_arr]
+            if "mbo_cancel_ask_vol" in df.columns
+            else np.zeros_like(sub_v)
+        )
+    else:
+        # Fallback L1 bar-direction buy/sell approximation
+        bar_rng = np.maximum(sub_h - sub_l, 1e-9)
+        buy_frac = np.clip((sub_c - sub_l) / bar_rng, 0.1, 0.9)
+        sub_buy = sub_v * buy_frac
+        sub_sell = sub_v * (1.0 - buy_frac)
+        sub_add_b = np.zeros_like(sub_v)
+        sub_add_a = np.zeros_like(sub_v)
+        sub_cxl_b = np.zeros_like(sub_v)
+        sub_cxl_a = np.zeros_like(sub_v)
+
+    # Determine exact instrument tick_size so MBO 1s footprint preserves native tick resolution (e.g. 0.25 for NQ/ES)
+    sym_u = strat["symbol"].upper()
+    if any(k in sym_u for k in ("NQ", "MNQ", "ES", "MES", "RTY")):
+        tick_size = 0.25
+    elif any(k in sym_u for k in ("GC", "MGC")):
+        tick_size = 0.1
+    elif any(k in sym_u for k in ("YM", "MYM", "BTC")):
+        tick_size = 1.0
+    elif any(k in sym_u for k in ("ETH",)):
+        tick_size = 0.1
+    else:
+        tick_size = 0.01
+
+    p_min = float(np.nanmin(sub_l)) if len(sub_l) else 0.0
+    p_max = float(np.nanmax(sub_h)) if len(sub_h) else 1.0
+    p_span = max(p_max - p_min, tick_size)
+    if has_mbo:
+        cluster_step = tick_size
+    else:
+        raw_step = p_span / 160.0
+        mag = 10.0 ** np.floor(np.log10(max(raw_step, 1e-6)))
+        norm = raw_step / mag
+        if norm <= 1.25:
+            cluster_step = 1.0 * mag
+        elif norm <= 2.5:
+            cluster_step = 2.0 * mag
+        elif norm <= 5.5:
+            cluster_step = 5.0 * mag
+        else:
+            cluster_step = 10.0 * mag
+        cluster_step = max(tick_size, round(cluster_step / tick_size) * tick_size)
+
+    # Aggregate real 1s MBO ticks into exact tick-aligned per-bar Bid×Ask Footprint + Heatmap buckets
+    bar_footprints: dict[int, dict[int, list[float]]] = {}
+    if has_mbo and target_tf != "1s" and len(sub_ts) <= 260:
+        try:
+            df_1s = data_loader.load_market_data(strat["symbol"], "1s")
+            if len(df_1s) > 0 and "mbo_trade_buy_vol" in df_1s.columns:
+                ts1 = df_1s["timestamp"].to_numpy(dtype="datetime64[ns]", copy=False).astype(np.int64, copy=False)
+                w_start = int(ts_ns[int(idx_arr[0])])
+                tf_sec = int(sub_ts[1] - sub_ts[0]) if len(sub_ts) > 1 else 60
+                w_end = int(ts_ns[int(idx_arr[-1])]) + max(1, tf_sec) * 1_000_000_000
+                i0 = int(np.searchsorted(ts1, w_start, side="left"))
+                i1 = int(np.searchsorted(ts1, w_end, side="right"))
+                if 0 <= i0 < i1 and (i1 - i0) <= 120_000:
+                    s_ts = (ts1[i0:i1] // 1_000_000_000).astype(np.int64)
+                    s_c = df_1s["close"].to_numpy(dtype=np.float64, copy=False)[i0:i1]
+                    s_bv = df_1s["mbo_trade_buy_vol"].to_numpy(dtype=np.float64, copy=False)[i0:i1]
+                    s_sv = df_1s["mbo_trade_sell_vol"].to_numpy(dtype=np.float64, copy=False)[i0:i1]
+                    s_ab = (
+                        df_1s["mbo_add_bid_vol"].to_numpy(dtype=np.float64, copy=False)[i0:i1]
+                        if "mbo_add_bid_vol" in df_1s.columns
+                        else np.zeros_like(s_c)
+                    )
+                    s_aa = (
+                        df_1s["mbo_add_ask_vol"].to_numpy(dtype=np.float64, copy=False)[i0:i1]
+                        if "mbo_add_ask_vol" in df_1s.columns
+                        else np.zeros_like(s_c)
+                    )
+                    bar_pos = np.searchsorted(sub_ts, s_ts, side="right") - 1
+                    valid = (bar_pos >= 0) & (bar_pos < len(sub_ts))
+                    if np.any(valid):
+                        bp = bar_pos[valid]
+                        buckets = np.floor((s_c[valid] + cluster_step * 1e-4) / cluster_step).astype(np.int64)
+                        vbv = s_bv[valid]
+                        vsv = s_sv[valid]
+                        vab = s_ab[valid]
+                        vaa = s_aa[valid]
+                        b_min = int(buckets.min())
+                        b_span = int(buckets.max() - b_min) + 1
+                        keys = bp * b_span + (buckets - b_min)
+                        order = np.argsort(keys, kind="mergesort")
+                        s_keys = keys[order]
+                        uniq_mask = np.empty(len(s_keys), dtype=bool)
+                        uniq_mask[0] = True
+                        uniq_mask[1:] = s_keys[1:] != s_keys[:-1]
+                        starts = np.flatnonzero(uniq_mask)
+                        g_keys = s_keys[starts]
+                        g_bv = np.add.reduceat(vbv[order], starts)
+                        g_sv = np.add.reduceat(vsv[order], starts)
+                        g_ab = np.add.reduceat(vab[order], starts)
+                        g_aa = np.add.reduceat(vaa[order], starts)
+                        for k_val, bv_val, sv_val, ab_val, aa_val in zip(g_keys, g_bv, g_sv, g_ab, g_aa):
+                            bi = int(k_val // b_span)
+                            bk = int(k_val % b_span) + b_min
+                            if bv_val + sv_val + ab_val + aa_val <= 0:
+                                continue
+                            bar_footprints.setdefault(bi, {})[bk] = [
+                                float(bv_val),
+                                float(sv_val),
+                                float(ab_val),
+                                float(aa_val),
+                            ]
+        except Exception:
+            bar_footprints = {}
+
+    # Build exact tick-aligned Footprint & Volume Profile
+    vp_bins: dict[int, list[float]] = {}
     candles: list[dict[str, Any]] = []
     last_t = -1
+    cvd_acc = 0.0
+    eps = cluster_step * 1e-4
     for i in range(len(sub_ts)):
         t_sec = int(sub_ts[i])
         if t_sec <= last_t:
             continue
         last_t = t_sec
-        candles.append({
+        bv = float(sub_buy[i])
+        sv = float(sub_sell[i])
+        delta = bv - sv
+        cvd_acc += delta
+        ofi = float((sub_add_b[i] - sub_cxl_b[i]) - (sub_add_a[i] - sub_cxl_a[i]))
+
+        bk_lo = int(np.floor((float(sub_l[i]) + eps) / cluster_step))
+        bk_hi = int(np.floor((max(float(sub_l[i]), float(sub_h[i]) - eps)) / cluster_step))
+
+        fp_map = bar_footprints.get(i)
+        fp_cells: list[dict[str, float]] = []
+        if fp_map:
+            for bk in sorted(fp_map.keys()):
+                if bk < bk_lo or bk > bk_hi:
+                    continue
+                vals = fp_map[bk]
+                if vals[0] + vals[1] + vals[2] + vals[3] > 0:
+                    fp_cells.append({
+                        "p": round(bk * cluster_step, 4),
+                        "b": round(vals[0], 1),
+                        "s": round(vals[1], 1),
+                        "ab": round(vals[2], 1),
+                        "aa": round(vals[3], 1),
+                    })
+                    acc = vp_bins.setdefault(bk, [0.0, 0.0, 0.0, 0.0])
+                    acc[0] += vals[0]
+                    acc[1] += vals[1]
+                    acc[2] += vals[2]
+                    acc[3] += vals[3]
+        else:
+            if bk_hi - bk_lo > 80:
+                bk_hi = bk_lo + 80
+            # Distribute bar buy/sell continuously across [low, high] using triangular body-weighted profile
+            n_lvls = max(1, bk_hi - bk_lo + 1)
+            mid_bk = (float(sub_o[i]) + float(sub_c[i])) / (2.0 * cluster_step)
+            weights = [max(0.25, 1.0 - abs(bk - mid_bk) / max(1.0, n_lvls)) for bk in range(bk_lo, bk_hi + 1)]
+            w_sum = sum(weights) or 1.0
+            for idx_b, bk in enumerate(range(bk_lo, bk_hi + 1)):
+                frac = weights[idx_b] / w_sum
+                cb = bv * frac
+                cs = sv * frac
+                cab = float(sub_add_b[i]) * frac
+                caa = float(sub_add_a[i]) * frac
+                fp_cells.append({
+                    "p": round(bk * cluster_step, 4),
+                    "b": round(cb, 1),
+                    "s": round(cs, 1),
+                    "ab": round(cab, 1),
+                    "aa": round(caa, 1),
+                })
+                acc = vp_bins.setdefault(bk, [0.0, 0.0, 0.0, 0.0])
+                acc[0] += cb
+                acc[1] += cs
+                acc[2] += cab
+                acc[3] += caa
+
+        row: dict[str, Any] = {
             "time": t_sec,
             "open": round(float(sub_o[i]), 4),
             "high": round(float(sub_h[i]), 4),
             "low": round(float(sub_l[i]), 4),
             "close": round(float(sub_c[i]), 4),
             "volume": round(float(sub_v[i]), 4),
-        })
+            "buy_vol": round(bv, 2),
+            "sell_vol": round(sv, 2),
+            "delta": round(delta, 2),
+            "cvd": round(cvd_acc, 2),
+            "ofi": round(ofi, 2),
+            "add_bid": round(float(sub_add_b[i]), 1),
+            "add_ask": round(float(sub_add_a[i]), 1),
+        }
+        if fp_cells:
+            row["fp"] = fp_cells
+        candles.append(row)
+
+    # Sort Volume Profile & compute POC / VAH / VAL (70% value area)
+    vp_list = [
+        {
+            "price": round(bk * cluster_step, 4),
+            "buy": round(vals[0], 1),
+            "sell": round(vals[1], 1),
+            "total": round(vals[0] + vals[1], 1),
+            "add_bid": round(vals[2], 1),
+            "add_ask": round(vals[3], 1),
+        }
+        for bk, vals in sorted(vp_bins.items())
+        if (vals[0] + vals[1]) > 0
+    ]
+    poc_price = None
+    vah_price = None
+    val_price = None
+    if vp_list:
+        poc_idx = max(range(len(vp_list)), key=lambda k: vp_list[k]["total"])
+        poc_price = vp_list[poc_idx]["price"]
+        tot_vol = sum(x["total"] for x in vp_list)
+        target_va = tot_vol * 0.70
+        lo_i = hi_i = poc_idx
+        acc_v = vp_list[poc_idx]["total"]
+        while acc_v < target_va and (lo_i > 0 or hi_i < len(vp_list) - 1):
+            v_lo = vp_list[lo_i - 1]["total"] if lo_i > 0 else -1.0
+            v_hi = vp_list[hi_i + 1]["total"] if hi_i < len(vp_list) - 1 else -1.0
+            if v_hi >= v_lo and hi_i < len(vp_list) - 1:
+                hi_i += 1
+                acc_v += v_hi
+            elif lo_i > 0:
+                lo_i -= 1
+                acc_v += v_lo
+            else:
+                break
+        val_price = vp_list[lo_i]["price"]
+        vah_price = vp_list[hi_i]["price"]
 
     return {
         "symbol": strat["symbol"],
         "timeframe": target_tf,
         "entry_unix": int(ts_ns[e_idx] // 1_000_000_000),
         "exit_unix": int(ts_ns[x_idx] // 1_000_000_000),
+        "has_mbo": has_mbo,
+        "cluster_step": round(float(cluster_step), 4),
         "candles": candles,
+        "volume_profile": {
+            "poc": poc_price,
+            "vah": vah_price,
+            "val": val_price,
+            "bins": vp_list,
+        },
     }
 
 
@@ -1112,3 +1358,167 @@ def delete_experience_card_api(card_id: str) -> dict[str, Any]:
     if not database.delete_experience_card(card_id):
         raise HTTPException(status_code=404, detail="经验卡不存在")
     return {"status": "ok", "deleted": card_id}
+
+
+# ---- AI Bar-by-Bar Self-Evolving Episode Backtest Endpoints ----
+
+_EPISODE_TASKS: dict[str, dict[str, Any]] = {}
+
+
+@app.get("/api/episodes")
+def list_episodes_api(symbol: str | None = None, limit: int = 500) -> dict[str, Any]:
+    items = database.list_ai_episodes(symbol=symbol, limit=limit)
+    summary = database.get_ai_episode_summary(symbol=symbol)
+    return {
+        "episodes": items,
+        "summary": summary,
+    }
+
+
+@app.post("/api/episodes/run")
+def run_episodes_api(payload: dict[str, Any]) -> dict[str, Any]:
+    import threading
+    from . import episode_engine
+
+    symbol = str(payload.get("symbol", "NQ")).upper()
+    timeframe = str(payload.get("timeframe", "5m"))
+    htf_timeframe = payload.get("htf_timeframe") or None
+    count = max(1, min(20, int(payload.get("count", 3))))
+    mode = "llm" if str(payload.get("mode", "rule")).lower() == "llm" else "rule"
+    use_cards = bool(payload.get("use_cards", True))
+    start_date = payload.get("start_date") or None
+    raw_max_bars = payload.get("max_bars")
+    if raw_max_bars in (None, "", 0, "0"):
+        max_bars = None
+    else:
+        parsed_mb = int(raw_max_bars)
+        max_bars = max(20, parsed_mb) if parsed_mb > 0 else None
+
+    raw_max_workers = payload.get("max_workers")
+    max_workers = max(1, min(16, int(raw_max_workers))) if raw_max_workers not in (None, "", 0, "0") else None
+
+    task_id = f"eptask_{uuid.uuid4().hex[:10]}"
+    _EPISODE_TASKS[task_id] = {
+        "task_id": task_id,
+        "status": "running",
+        "progress": 2,
+        "stage": "初始化 AI 逐棒回测引擎...",
+        "completed": [],
+        "error": None,
+    }
+
+    def _worker() -> None:
+        try:
+            def _cb(pct: int, msg: str, done_list: list[dict[str, Any]]) -> None:
+                _EPISODE_TASKS[task_id]["progress"] = pct
+                _EPISODE_TASKS[task_id]["stage"] = msg
+                _EPISODE_TASKS[task_id]["completed"] = list(done_list)
+
+            done = episode_engine.run_episode_batch(
+                symbol=symbol,
+                timeframe=timeframe,
+                htf_timeframe=htf_timeframe,
+                count=count,
+                mode=mode,
+                use_cards=use_cards,
+                start_date=start_date,
+                max_bars=max_bars,
+                max_workers=max_workers,
+                progress_cb=_cb,
+            )
+            _EPISODE_TASKS[task_id]["status"] = "done"
+            _EPISODE_TASKS[task_id]["progress"] = 100
+            _EPISODE_TASKS[task_id]["completed"] = done
+        except Exception as exc:
+            _EPISODE_TASKS[task_id]["status"] = "error"
+            _EPISODE_TASKS[task_id]["error"] = str(exc)
+
+    threading.Thread(target=_worker, daemon=True).start()
+    return _EPISODE_TASKS[task_id]
+
+
+@app.get("/api/episodes/tasks/{task_id}")
+def get_episode_task_api(task_id: str) -> dict[str, Any]:
+    t = _EPISODE_TASKS.get(task_id)
+    if not t:
+        raise HTTPException(status_code=404, detail="任务不存在")
+    return t
+
+
+@app.get("/api/episodes/{episode_id}")
+def get_episode_api(episode_id: str) -> dict[str, Any]:
+    ep = database.get_ai_episode(episode_id)
+    if not ep:
+        raise HTTPException(status_code=404, detail="回测局不存在")
+    return ep
+
+
+@app.delete("/api/episodes/{episode_id}")
+def delete_episode_api(episode_id: str) -> dict[str, Any]:
+    if not database.delete_ai_episode(episode_id):
+        raise HTTPException(status_code=404, detail="回测局不存在")
+    return {"status": "ok", "deleted": episode_id}
+
+
+# ---- First-Hitting-Time Prop Firm Dual-Barrier Monte Carlo Simulator ----
+
+@app.post("/api/prop/simulate")
+def simulate_prop_api(payload: dict[str, Any]) -> dict[str, Any]:
+    from . import quant_validation
+
+    strategy_ids = payload.get("strategy_ids") or []
+    if not isinstance(strategy_ids, list) or not strategy_ids:
+        raise HTTPException(status_code=400, detail="请至少选择一个已完成回测的策略")
+
+    scales_in = payload.get("scales") or {}
+    daily_pnls: dict[str, dict[str, float]] = {}
+    scales_by_name: dict[str, float] = {}
+
+    for sid in strategy_ids:
+        strat = database.get_strategy(str(sid))
+        if not strat:
+            continue
+        runs = database.list_backtest_runs(str(sid))
+        succ = next((r for r in runs if r.get("status") == "success"), None)
+        if not succ:
+            continue
+        full_run = database.get_backtest_run(succ["id"])
+        if not full_run:
+            continue
+        m = full_run.get("metrics") or {}
+        dp = m.get("daily_pnl")
+        if not isinstance(dp, dict) or len(dp) < 5:
+            # Fallback: reconstruct daily PnL from stored trades
+            dp = {}
+            for tr in full_run.get("trades") or []:
+                day_k = str(tr.get("exit_time") or tr.get("entry_time") or "")[:10]
+                if len(day_k) == 10:
+                    dp[day_k] = round(dp.get(day_k, 0.0) + float(tr.get("net_pnl", 0.0)), 2)
+        if dp:
+            base_nm = str(strat["name"])
+            nm = base_nm if base_nm not in daily_pnls else f"{base_nm} ({str(sid)[:6]})"
+            daily_pnls[nm] = {str(k): float(v) for k, v in dp.items()}
+            scales_by_name[nm] = float(scales_in.get(str(sid), scales_in.get(base_nm, 1.0)))
+
+    if not daily_pnls:
+        raise HTTPException(status_code=400, detail="所选策略暂无可用的成功回测日收益数据")
+
+    try:
+        return quant_validation.simulate_prop_firm_monte_carlo(
+            strategy_daily_pnls=daily_pnls,
+            scales=scales_by_name,
+            account_size=float(payload.get("account_size", 50000.0)),
+            profit_target=float(payload.get("profit_target", 3000.0)),
+            max_drawdown=float(payload.get("max_drawdown", 2000.0)),
+            drawdown_type=str(payload.get("drawdown_type", "trailing")),
+            lock_trailing_at_initial=bool(payload.get("lock_trailing_at_initial", True)),
+            daily_loss_limit=(
+                float(payload["daily_loss_limit"])
+                if payload.get("daily_loss_limit") not in (None, "", 0, "0")
+                else None
+            ),
+            max_days=int(payload.get("max_days", 20)),
+            n_sims=int(payload.get("n_sims", 10000)),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc

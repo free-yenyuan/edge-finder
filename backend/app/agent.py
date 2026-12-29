@@ -318,7 +318,7 @@ async def generate_strategy_response(
         context_lines.append(
             f"\n最近一次回测表现: 总收益 {latest_metrics.get('total_return_pct')}%, "
             f"Sharpe {latest_metrics.get('sharpe_ratio')}, 最大回撤 {latest_metrics.get('max_drawdown_pct')}%, "
-            f"胜率 {latest_metrics.get('win_rate_pct')}%, 盈亏比(PF) {latest_metrics.get('profit_factor')}, "
+            f"胜率 {latest_metrics.get('win_rate_pct')}%, 盈利因子(PF) {latest_metrics.get('profit_factor')}, "
             f"交易次数 {latest_metrics.get('total_trades')}。"
         )
         diag = latest_metrics.get("diagnostics")

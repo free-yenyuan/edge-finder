@@ -1233,18 +1233,26 @@ def _run_vectorized_backtest(
     work_df = df.copy(deep=False)
     work_df.attrs = dict(work_df.attrs)
     work_df.attrs.pop("trade_annotations", None)
+    work_df.attrs.pop("bracket_trades", None)
     raw_sig = gen_fn(work_df)
     if progress_cb:
         progress_cb(62, "向量化盘口撮合与净值计算...")
 
     trade_annotations: dict[int, dict[str, Any]] = {}
+    bracket_trades: list[tuple[int, int, int, float, float, str]] | None = None
     if isinstance(raw_sig, dict) and "signal" in raw_sig:
         ann = raw_sig.get("trade_annotations")
         if isinstance(ann, dict):
             trade_annotations = ann
+        bt = raw_sig.get("bracket_trades")
+        if isinstance(bt, list):
+            bracket_trades = bt
         raw_sig = raw_sig["signal"]
-    elif isinstance(work_df.attrs.get("trade_annotations"), dict):
-        trade_annotations = work_df.attrs["trade_annotations"]
+    else:
+        if isinstance(work_df.attrs.get("trade_annotations"), dict):
+            trade_annotations = work_df.attrs["trade_annotations"]
+        if isinstance(work_df.attrs.get("bracket_trades"), list):
+            bracket_trades = work_df.attrs["bracket_trades"]
 
     if isinstance(raw_sig, pd.DataFrame):
         if "signal" in raw_sig.columns:
@@ -1285,156 +1293,18 @@ def _run_vectorized_backtest(
     point_value = float(strategy["point_value"])
     position_size = float(strategy["position_size"])
 
-    # Detect exact bar indices where position changes
-    pos_prev = np.empty(n, dtype=np.float64)
-    pos_prev[0] = 0.0
-    pos_prev[1:] = pos[:-1]
-    delta_pos = pos - pos_prev
-    change_idx = np.flatnonzero(np.abs(delta_pos) > 1e-9)
-
-    # Detect genuine Level 2 orderbook columns (bid_px_00..09 / ask_px_00..09) for depth-walk execution.
-    # Compiled MBO datasets without full L2 depth use the strategy's configured slippage so 1m/5m/1h
-    # strategies match L1 execution semantics without cross-bar (close - open) phantom slippage.
     l2_schema = detect_l2_schema(list(df.columns))
     is_mbo = detect_mbo_compiled_schema(list(df.columns))
     has_l2_book = bool(l2_schema["bid_px_cols"] and l2_schema["ask_px_cols"])
-    bid_px_arrs = [df[c].to_numpy(dtype=np.float64, copy=False) for c in l2_schema["bid_px_cols"]]
-    ask_px_arrs = [df[c].to_numpy(dtype=np.float64, copy=False) for c in l2_schema["ask_px_cols"]]
-    bid_sz_arrs = [df[c].to_numpy(dtype=np.float64, copy=False) for c in l2_schema["bid_sz_cols"]]
-    ask_sz_arrs = [df[c].to_numpy(dtype=np.float64, copy=False) for c in l2_schema["ask_sz_cols"]]
+    avg_spread = 0.0
 
-    avg_spread = (
-        float(np.nanmean(np.maximum(0.0, ask_px_arrs[0] - bid_px_arrs[0])))
-        if has_l2_book
-        else 0.0
-    )
-
-    # Exact two-segment open[t] mark-to-market (eliminates 2-bar delay so equity & trades reconcile to $0.00!)
-    # Segment 1 (close[t-1] -> open[t]): held with old position pos_prev[t]
-    # Segment 2 (open[t] -> close[t]):   held with new position pos[t]
-    gap_diff = np.empty(n, dtype=np.float64)
-    gap_diff[0] = 0.0
-    if n > 1:
-        gap_diff[1:] = open_p[1:] - close[:-1]
-    body_diff = close - open_p
-
-    # Precompute L2 fill prices & same-timestamp mid quotes ONCE on trade event bars
-    fill_prices_at_change: np.ndarray | None = None
-    l2_mid_at_change: np.ndarray | None = None
-    if has_l2_book and len(change_idx) > 0:
-        d_ch = delta_pos[change_idx]
-        is_buy = d_ch > 0
-        fallback_mid = np.where(change_idx > 0, open_p[change_idx], close[change_idx])
-        ask0_ch = ask_px_arrs[0][change_idx]
-        bid0_ch = bid_px_arrs[0][change_idx]
-        valid_ba = (bid0_ch > 0) & (ask0_ch >= bid0_ch)
-        mid_ch = np.where(valid_ba, 0.5 * (bid0_ch + ask0_ch), fallback_mid)
-        fill_ch = np.where(is_buy, np.where(ask0_ch > 0, ask0_ch, mid_ch), np.where(bid0_ch > 0, bid0_ch, mid_ch))
-
-        if bid_sz_arrs and ask_sz_arrs and market_type == "futures":
-            contracts = max(0.01, float(position_size))
-            qty_ch = np.abs(d_ch).astype(np.float64) * contracts
-            top_sz = np.where(is_buy, ask_sz_arrs[0][change_idx], bid_sz_arrs[0][change_idx])
-            sweep_pos = np.flatnonzero(qty_ch > top_sz)
-            for k_idx in sweep_pos:
-                bar_i = int(change_idx[k_idx])
-                if is_buy[k_idx]:
-                    fill_ch[k_idx] = _walk_l2_book(bar_i, float(qty_ch[k_idx]), ask_px_arrs, ask_sz_arrs, float(mid_ch[k_idx]))
-                else:
-                    fill_ch[k_idx] = _walk_l2_book(bar_i, float(qty_ch[k_idx]), bid_px_arrs, bid_sz_arrs, float(mid_ch[k_idx]))
-        fill_prices_at_change = fill_ch
-        l2_mid_at_change = mid_ch
-
-    if market_type == "futures":
+    # Fast exact intrabar Limit-TP / Stop-SL bracket execution path (strictly validated & $0.00 reconciled)
+    queue_fill_sensitivity: dict[str, Any] | None = None
+    if bracket_trades is not None and market_type == "futures":
+        high_b = df["high"].to_numpy(dtype=np.float64, copy=False)
+        low_b = df["low"].to_numpy(dtype=np.float64, copy=False)
         base_contracts = max(0.01, float(position_size))
-        bar_pnl = (pos_prev * gap_diff + pos * body_diff) * (point_value * base_contracts)
-        traded_contracts = np.abs(delta_pos) * base_contracts
-        if has_l2_book and fill_prices_at_change is not None and l2_mid_at_change is not None:
-            l2_impact = np.zeros(n, dtype=np.float64)
-            d_ch = delta_pos[change_idx]
-            slip_pts = np.where(d_ch > 0, fill_prices_at_change - l2_mid_at_change, l2_mid_at_change - fill_prices_at_change)
-            l2_impact[change_idx] = np.maximum(0.0, slip_pts) * np.abs(d_ch) * base_contracts * point_value
-            tx_cost = traded_contracts * commission + l2_impact
-        else:
-            tx_cost = traded_contracts * (commission + slippage * point_value)
-        net_bar_pnl = bar_pnl - tx_cost
-        equity = initial_capital + np.cumsum(net_bar_pnl)
-    else:
-        frac = position_size if 0 < position_size <= 1.0 else 0.95
-        gap_ret = np.empty(n, dtype=np.float64)
-        gap_ret[0] = 0.0
-        if n > 1:
-            gap_ret[1:] = (open_p[1:] / np.maximum(close[:-1], 1e-12)) - 1.0
-        body_ret = (close / np.maximum(open_p, 1e-12)) - 1.0
-        gross_ret = (
-            (1.0 + pos_prev * frac * gap_ret)
-            * (1.0 + pos * frac * body_ret)
-            - 1.0
-        )
-        turnover = np.abs(delta_pos) * frac
-        if has_l2_book and fill_prices_at_change is not None and l2_mid_at_change is not None:
-            l2_slip_ret = np.zeros(n, dtype=np.float64)
-            d_ch = delta_pos[change_idx]
-            safe_mid = np.maximum(l2_mid_at_change, 1e-12)
-            slip_pct = np.where(d_ch > 0, (fill_prices_at_change - safe_mid) / safe_mid, (safe_mid - fill_prices_at_change) / safe_mid)
-            l2_slip_ret[change_idx] = np.maximum(0.0, slip_pct) * np.abs(d_ch) * frac
-            strat_ret = gross_ret - turnover * commission - l2_slip_ret
-        else:
-            strat_ret = gross_ret - turnover * (commission + slippage)
-        strat_ret = np.clip(strat_ret, -0.99, 10.0)
-        equity = initial_capital * np.cumprod(1.0 + strat_ret)
-
-    # Trade extraction: vectorized fast path for unit {-1,0,1}; exact lifecycle aggregation for partial exits / scale-ins
-    if len(change_idx) > 0 and not has_custom_size:
-        fill_all = (
-            fill_prices_at_change
-            if fill_prices_at_change is not None
-            else np.where(change_idx > 0, open_p[change_idx], close[change_idx])
-        )
-        pos_ch = pos[change_idx]
-        pos_prev_ch = pos_prev[change_idx]
-        sign_ch = np.sign(pos_ch)
-        sign_prev_ch = np.sign(pos_prev_ch)
-        entry_pos_ch = np.flatnonzero((sign_ch != 0) & (sign_ch != sign_prev_ch))
-        exit_pos_ch = np.flatnonzero((sign_prev_ch != 0) & (sign_ch != sign_prev_ch))
-        n_closed = min(len(entry_pos_ch), len(exit_pos_ch))
-        entry_pos_ch = entry_pos_ch[:n_closed]
-        exit_pos_ch = exit_pos_ch[:n_closed]
-
-        e_idx_arr = change_idx[entry_pos_ch]
-        x_idx_arr = change_idx[exit_pos_ch]
-        sides_arr = sign_ch[entry_pos_ch].astype(np.int8)
-        e_px_arr = fill_all[entry_pos_ch]
-        x_px_arr = fill_all[exit_pos_ch]
-        bars_held_arr = np.maximum(1, x_idx_arr - e_idx_arr)
-
-        if market_type == "futures":
-            base_contracts = max(0.01, float(position_size))
-            qty_arr = np.abs(pos_ch[entry_pos_ch]) * base_contracts
-            gross_arr = (x_px_arr - e_px_arr) * sides_arr * point_value * qty_arr
-            comm_unit = commission if has_l2_book else (commission + slippage * point_value)
-            comm_arr = 2.0 * qty_arr * comm_unit
-        else:
-            frac = position_size if 0 < position_size <= 1.0 else 0.95
-            eq_entry = np.where(e_idx_arr > 0, equity[np.maximum(0, e_idx_arr - 1)], initial_capital)
-            qty_arr = np.maximum(0.0, (eq_entry * np.abs(pos_ch[entry_pos_ch]) * frac) / np.maximum(e_px_arr, 1e-12))
-            gross_arr = (x_px_arr - e_px_arr) * sides_arr * qty_arr
-            comm_rate = commission if has_l2_book else (commission + slippage)
-            comm_arr = (e_px_arr + x_px_arr) * qty_arr * comm_rate
-
-        net_arr = gross_arr - comm_arr
-    elif len(change_idx) > 0:
-        # Exact full-lifecycle accounting for partial exits (e.g. ±2 -> ±1 -> 0) and pyramiding
-        fill_all = (
-            fill_prices_at_change
-            if fill_prices_at_change is not None
-            else np.where(change_idx > 0, open_p[change_idx], close[change_idx])
-        )
-        pos_ch = pos[change_idx]
-        is_fut = market_type == "futures"
-        scale_unit = max(0.01, float(position_size)) if is_fut else (position_size if 0 < position_size <= 1.0 else 0.95)
-        comm_unit = (commission if has_l2_book else (commission + slippage * point_value)) if is_fut else (commission if has_l2_book else (commission + slippage))
-
+        net_bar_pnl = np.zeros(n, dtype=np.float64)
         e_idx_l: list[int] = []
         x_idx_l: list[int] = []
         sides_l: list[int] = []
@@ -1443,102 +1313,339 @@ def _run_vectorized_backtest(
         qty_l: list[float] = []
         gross_l: list[float] = []
         comm_l: list[float] = []
+        prev_exit_bar = -1
+        entry_unit_cost = commission + slippage * point_value
+        mkt_exit_unit_cost = commission + slippage * point_value
+        lmt_exit_unit_cost = commission  # Limit TP executes at limit price without market slippage
+        tick_sz = 0.25 if str(strategy.get("symbol", "NQ")).upper() in ("NQ", "ES", "MNQ", "MES") else 0.10
+        tp_total_cnt = 0
+        tp_exact_touch_cnt = 0
+        tp_exact_touch_risk_pnl = 0.0
 
-        cur_side = 0
-        cur_qty = 0.0
-        avg_entry = 0.0
-        entry_bar = 0
-        peak_qty = 0.0
-        real_gross = 0.0
-        real_comm = 0.0
-        w_exit_num = 0.0
-        closed_tot = 0.0
-
-        for k in range(len(change_idx)):
-            bar_i = int(change_idx[k])
-            px = float(fill_all[k])
-            new_p = float(pos_ch[k])
-            new_side = 1 if new_p > 1e-9 else (-1 if new_p < -1e-9 else 0)
-            if is_fut:
-                new_qty = abs(new_p) * scale_unit
+        for item in bracket_trades:
+            e_bar = int(item[0])
+            x_bar = int(item[1])
+            side = 1 if int(item[2]) > 0 else -1
+            raw_qty = float(item[3])
+            raw_ex_px = float(item[4])
+            ex_kind = str(item[5]) if len(item) > 5 else "time"
+            if e_bar <= prev_exit_bar or e_bar <= 0 or x_bar < e_bar or x_bar >= n or raw_qty <= 0.0:
+                continue
+            qty = raw_qty * base_contracts
+            e_px = float(open_p[e_bar])
+            if ex_kind == "time":
+                ex_px = float(open_p[x_bar])
+                ex_unit_cost = mkt_exit_unit_cost
             else:
-                eq_prev = float(equity[bar_i - 1]) if bar_i > 0 else initial_capital
-                new_qty = max(0.0, (eq_prev * abs(new_p) * scale_unit) / max(px, 1e-12))
+                lo_x, hi_x = float(low_b[x_bar]), float(high_b[x_bar])
+                ex_px = min(hi_x, max(lo_x, raw_ex_px))
+                ex_unit_cost = lmt_exit_unit_cost if ex_kind == "tp" else mkt_exit_unit_cost
+                if ex_kind == "tp":
+                    tp_total_cnt += 1
+                    penetrated = (hi_x >= raw_ex_px + tick_sz - 1e-9) if side == 1 else (lo_x <= raw_ex_px - tick_sz + 1e-9)
+                    if not penetrated:
+                        tp_exact_touch_cnt += 1
+                        # Measure adverse difference + extra market-exit slippage if missed limit queue and exited at bar close
+                        alt_px = float(close[x_bar])
+                        tp_exact_touch_risk_pnl += max(0.0, (ex_px - alt_px) * side * qty * point_value) + slippage * point_value * qty
 
-            # 1) Closing or flipping existing position
-            if cur_side != 0 and (new_side != cur_side):
-                q_close = cur_qty
-                real_gross += (px - avg_entry) * cur_side * (point_value if is_fut else 1.0) * q_close
-                real_comm += (q_close * comm_unit) if is_fut else (px * q_close * comm_unit)
-                w_exit_num += px * q_close
-                closed_tot += q_close
+            c_entry = qty * entry_unit_cost
+            c_exit = qty * ex_unit_cost
+            mult = side * qty * point_value
 
-                e_idx_l.append(entry_bar)
-                x_idx_l.append(bar_i)
-                sides_l.append(cur_side)
-                e_px_l.append(avg_entry)
-                x_px_l.append(w_exit_num / max(closed_tot, 1e-12))
-                qty_l.append(peak_qty)
-                gross_l.append(real_gross)
-                comm_l.append(real_comm)
+            if e_bar == x_bar:
+                net_bar_pnl[e_bar] += (ex_px - e_px) * mult - (c_entry + c_exit)
+            else:
+                net_bar_pnl[e_bar] += (float(close[e_bar]) - e_px) * mult - c_entry
+                if x_bar > e_bar + 1:
+                    net_bar_pnl[e_bar + 1 : x_bar] += (close[e_bar + 1 : x_bar] - close[e_bar : x_bar - 1]) * mult
+                net_bar_pnl[x_bar] += (ex_px - float(close[x_bar - 1])) * mult - c_exit
 
-                cur_side = 0
-                cur_qty = 0.0
+            gross = (ex_px - e_px) * mult
+            total_c = c_entry + c_exit
+            e_idx_l.append(e_bar)
+            x_idx_l.append(x_bar)
+            sides_l.append(side)
+            e_px_l.append(e_px)
+            x_px_l.append(ex_px)
+            qty_l.append(qty)
+            gross_l.append(gross)
+            comm_l.append(total_c)
+            prev_exit_bar = x_bar
 
-            # 2) Opening fresh position (from flat or after flip)
-            if cur_side == 0 and new_side != 0:
-                cur_side = new_side
-                cur_qty = new_qty
-                avg_entry = px
-                entry_bar = bar_i
-                peak_qty = new_qty
-                real_gross = 0.0
-                real_comm = (new_qty * comm_unit) if is_fut else (px * new_qty * comm_unit)
-                w_exit_num = 0.0
-                closed_tot = 0.0
-            elif cur_side != 0 and new_side == cur_side:
-                if new_qty > cur_qty + 1e-9:
-                    # Same-side scale-in
-                    q_add = new_qty - cur_qty
-                    avg_entry = (avg_entry * cur_qty + px * q_add) / new_qty
-                    cur_qty = new_qty
-                    peak_qty = max(peak_qty, cur_qty)
-                    real_comm += (q_add * comm_unit) if is_fut else (px * q_add * comm_unit)
-                elif new_qty < cur_qty - 1e-9:
-                    # Same-side partial exit (e.g. 1:2R half TP leaving runner)
-                    q_close = cur_qty - new_qty
-                    real_gross += (px - avg_entry) * cur_side * (point_value if is_fut else 1.0) * q_close
-                    real_comm += (q_close * comm_unit) if is_fut else (px * q_close * comm_unit)
-                    w_exit_num += px * q_close
-                    closed_tot += q_close
-                    cur_qty = new_qty
-
+        equity = initial_capital + np.cumsum(net_bar_pnl)
         n_closed = len(e_idx_l)
         e_idx_arr = np.asarray(e_idx_l, dtype=np.int64)
         x_idx_arr = np.asarray(x_idx_l, dtype=np.int64)
         sides_arr = np.asarray(sides_l, dtype=np.int8)
         e_px_arr = np.asarray(e_px_l, dtype=np.float64)
         x_px_arr = np.asarray(x_px_l, dtype=np.float64)
-        bars_held_arr = np.maximum(1, x_idx_arr - e_idx_arr) if n_closed > 0 else np.empty(0, dtype=np.int64)
+        bars_held_arr = np.maximum(1, x_idx_arr - e_idx_arr + 1) if n_closed > 0 else np.empty(0, dtype=np.int64)
         qty_arr = np.asarray(qty_l, dtype=np.float64)
         gross_arr = np.asarray(gross_l, dtype=np.float64)
         comm_arr = np.asarray(comm_l, dtype=np.float64)
         net_arr = gross_arr - comm_arr
+        queue_fill_sensitivity = {
+            "tick_size": tick_sz,
+            "tp_total": tp_total_cnt,
+            "tp_penetrated": tp_total_cnt - tp_exact_touch_cnt,
+            "tp_exact_touch": tp_exact_touch_cnt,
+            "exact_touch_pct": round(100.0 * tp_exact_touch_cnt / tp_total_cnt, 1) if tp_total_cnt > 0 else 0.0,
+            "conservative_50pct_pnl_drag": round(0.5 * tp_exact_touch_risk_pnl, 2),
+            "conservative_50pct_net_pnl": round(float(net_arr.sum()) - 0.5 * tp_exact_touch_risk_pnl, 2),
+        }
     else:
-        n_closed = 0
-        e_idx_arr = np.empty(0, dtype=np.int64)
-        x_idx_arr = np.empty(0, dtype=np.int64)
-        sides_arr = np.empty(0, dtype=np.int8)
-        e_px_arr = np.empty(0, dtype=np.float64)
-        x_px_arr = np.empty(0, dtype=np.float64)
-        bars_held_arr = np.empty(0, dtype=np.int64)
-        qty_arr = np.empty(0, dtype=np.float64)
-        gross_arr = np.empty(0, dtype=np.float64)
-        comm_arr = np.empty(0, dtype=np.float64)
-        net_arr = np.empty(0, dtype=np.float64)
+        # Detect exact bar indices where position changes
+        pos_prev = np.empty(n, dtype=np.float64)
+        pos_prev[0] = 0.0
+        pos_prev[1:] = pos[:-1]
+        delta_pos = pos - pos_prev
+        change_idx = np.flatnonzero(np.abs(delta_pos) > 1e-9)
 
-    # Materialize Python dicts ONLY for the last 500 trades returned to UI
-    tail_start = max(0, n_closed - 500)
+        # Detect genuine Level 2 orderbook columns (bid_px_00..09 / ask_px_00..09) for depth-walk execution.
+        # Compiled MBO datasets without full L2 depth use the strategy's configured slippage so 1m/5m/1h
+        # strategies match L1 execution semantics without cross-bar (close - open) phantom slippage.
+        bid_px_arrs = [df[c].to_numpy(dtype=np.float64, copy=False) for c in l2_schema["bid_px_cols"]]
+        ask_px_arrs = [df[c].to_numpy(dtype=np.float64, copy=False) for c in l2_schema["ask_px_cols"]]
+        bid_sz_arrs = [df[c].to_numpy(dtype=np.float64, copy=False) for c in l2_schema["bid_sz_cols"]]
+        ask_sz_arrs = [df[c].to_numpy(dtype=np.float64, copy=False) for c in l2_schema["ask_sz_cols"]]
+
+        avg_spread = (
+            float(np.nanmean(np.maximum(0.0, ask_px_arrs[0] - bid_px_arrs[0])))
+            if has_l2_book
+            else 0.0
+        )
+
+        # Exact two-segment open[t] mark-to-market (eliminates 2-bar delay so equity & trades reconcile to $0.00!)
+        # Segment 1 (close[t-1] -> open[t]): held with old position pos_prev[t]
+        # Segment 2 (open[t] -> close[t]):   held with new position pos[t]
+        gap_diff = np.empty(n, dtype=np.float64)
+        gap_diff[0] = 0.0
+        if n > 1:
+            gap_diff[1:] = open_p[1:] - close[:-1]
+        body_diff = close - open_p
+
+        # Precompute L2 fill prices & same-timestamp mid quotes ONCE on trade event bars
+        fill_prices_at_change: np.ndarray | None = None
+        l2_mid_at_change: np.ndarray | None = None
+        if has_l2_book and len(change_idx) > 0:
+            d_ch = delta_pos[change_idx]
+            is_buy = d_ch > 0
+            fallback_mid = np.where(change_idx > 0, open_p[change_idx], close[change_idx])
+            ask0_ch = ask_px_arrs[0][change_idx]
+            bid0_ch = bid_px_arrs[0][change_idx]
+            valid_ba = (bid0_ch > 0) & (ask0_ch >= bid0_ch)
+            mid_ch = np.where(valid_ba, 0.5 * (bid0_ch + ask0_ch), fallback_mid)
+            fill_ch = np.where(is_buy, np.where(ask0_ch > 0, ask0_ch, mid_ch), np.where(bid0_ch > 0, bid0_ch, mid_ch))
+
+            if bid_sz_arrs and ask_sz_arrs and market_type == "futures":
+                contracts = max(0.01, float(position_size))
+                qty_ch = np.abs(d_ch).astype(np.float64) * contracts
+                top_sz = np.where(is_buy, ask_sz_arrs[0][change_idx], bid_sz_arrs[0][change_idx])
+                sweep_pos = np.flatnonzero(qty_ch > top_sz)
+                for k_idx in sweep_pos:
+                    bar_i = int(change_idx[k_idx])
+                    if is_buy[k_idx]:
+                        fill_ch[k_idx] = _walk_l2_book(bar_i, float(qty_ch[k_idx]), ask_px_arrs, ask_sz_arrs, float(mid_ch[k_idx]))
+                    else:
+                        fill_ch[k_idx] = _walk_l2_book(bar_i, float(qty_ch[k_idx]), bid_px_arrs, bid_sz_arrs, float(mid_ch[k_idx]))
+            fill_prices_at_change = fill_ch
+            l2_mid_at_change = mid_ch
+
+        if market_type == "futures":
+            base_contracts = max(0.01, float(position_size))
+            bar_pnl = (pos_prev * gap_diff + pos * body_diff) * (point_value * base_contracts)
+            traded_contracts = np.abs(delta_pos) * base_contracts
+            if has_l2_book and fill_prices_at_change is not None and l2_mid_at_change is not None:
+                l2_impact = np.zeros(n, dtype=np.float64)
+                d_ch = delta_pos[change_idx]
+                slip_pts = np.where(d_ch > 0, fill_prices_at_change - l2_mid_at_change, l2_mid_at_change - fill_prices_at_change)
+                l2_impact[change_idx] = np.maximum(0.0, slip_pts) * np.abs(d_ch) * base_contracts * point_value
+                tx_cost = traded_contracts * commission + l2_impact
+            else:
+                tx_cost = traded_contracts * (commission + slippage * point_value)
+            net_bar_pnl = bar_pnl - tx_cost
+            equity = initial_capital + np.cumsum(net_bar_pnl)
+        else:
+            frac = position_size if 0 < position_size <= 1.0 else 0.95
+            gap_ret = np.empty(n, dtype=np.float64)
+            gap_ret[0] = 0.0
+            if n > 1:
+                gap_ret[1:] = (open_p[1:] / np.maximum(close[:-1], 1e-12)) - 1.0
+            body_ret = (close / np.maximum(open_p, 1e-12)) - 1.0
+            gross_ret = (
+                (1.0 + pos_prev * frac * gap_ret)
+                * (1.0 + pos * frac * body_ret)
+                - 1.0
+            )
+            turnover = np.abs(delta_pos) * frac
+            if has_l2_book and fill_prices_at_change is not None and l2_mid_at_change is not None:
+                l2_slip_ret = np.zeros(n, dtype=np.float64)
+                d_ch = delta_pos[change_idx]
+                safe_mid = np.maximum(l2_mid_at_change, 1e-12)
+                slip_pct = np.where(d_ch > 0, (fill_prices_at_change - safe_mid) / safe_mid, (safe_mid - fill_prices_at_change) / safe_mid)
+                l2_slip_ret[change_idx] = np.maximum(0.0, slip_pct) * np.abs(d_ch) * frac
+                strat_ret = gross_ret - turnover * commission - l2_slip_ret
+            else:
+                strat_ret = gross_ret - turnover * (commission + slippage)
+            strat_ret = np.clip(strat_ret, -0.99, 10.0)
+            equity = initial_capital * np.cumprod(1.0 + strat_ret)
+
+        # Trade extraction: vectorized fast path for unit {-1,0,1}; exact lifecycle aggregation for partial exits / scale-ins
+        if len(change_idx) > 0 and not has_custom_size:
+            fill_all = (
+                fill_prices_at_change
+                if fill_prices_at_change is not None
+                else np.where(change_idx > 0, open_p[change_idx], close[change_idx])
+            )
+            pos_ch = pos[change_idx]
+            pos_prev_ch = pos_prev[change_idx]
+            sign_ch = np.sign(pos_ch)
+            sign_prev_ch = np.sign(pos_prev_ch)
+            entry_pos_ch = np.flatnonzero((sign_ch != 0) & (sign_ch != sign_prev_ch))
+            exit_pos_ch = np.flatnonzero((sign_prev_ch != 0) & (sign_ch != sign_prev_ch))
+            n_closed = min(len(entry_pos_ch), len(exit_pos_ch))
+            entry_pos_ch = entry_pos_ch[:n_closed]
+            exit_pos_ch = exit_pos_ch[:n_closed]
+
+            e_idx_arr = change_idx[entry_pos_ch]
+            x_idx_arr = change_idx[exit_pos_ch]
+            sides_arr = sign_ch[entry_pos_ch].astype(np.int8)
+            e_px_arr = fill_all[entry_pos_ch]
+            x_px_arr = fill_all[exit_pos_ch]
+            bars_held_arr = np.maximum(1, x_idx_arr - e_idx_arr)
+
+            if market_type == "futures":
+                base_contracts = max(0.01, float(position_size))
+                qty_arr = np.abs(pos_ch[entry_pos_ch]) * base_contracts
+                gross_arr = (x_px_arr - e_px_arr) * sides_arr * point_value * qty_arr
+                comm_unit = commission if has_l2_book else (commission + slippage * point_value)
+                comm_arr = 2.0 * qty_arr * comm_unit
+            else:
+                frac = position_size if 0 < position_size <= 1.0 else 0.95
+                eq_entry = np.where(e_idx_arr > 0, equity[np.maximum(0, e_idx_arr - 1)], initial_capital)
+                qty_arr = np.maximum(0.0, (eq_entry * np.abs(pos_ch[entry_pos_ch]) * frac) / np.maximum(e_px_arr, 1e-12))
+                gross_arr = (x_px_arr - e_px_arr) * sides_arr * qty_arr
+                comm_rate = commission if has_l2_book else (commission + slippage)
+                comm_arr = (e_px_arr + x_px_arr) * qty_arr * comm_rate
+
+            net_arr = gross_arr - comm_arr
+        elif len(change_idx) > 0:
+            # Exact full-lifecycle accounting for partial exits (e.g. ±2 -> ±1 -> 0) and pyramiding
+            fill_all = (
+                fill_prices_at_change
+                if fill_prices_at_change is not None
+                else np.where(change_idx > 0, open_p[change_idx], close[change_idx])
+            )
+            pos_ch = pos[change_idx]
+            is_fut = market_type == "futures"
+            scale_unit = max(0.01, float(position_size)) if is_fut else (position_size if 0 < position_size <= 1.0 else 0.95)
+            comm_unit = (commission if has_l2_book else (commission + slippage * point_value)) if is_fut else (commission if has_l2_book else (commission + slippage))
+
+            e_idx_l: list[int] = []
+            x_idx_l: list[int] = []
+            sides_l: list[int] = []
+            e_px_l: list[float] = []
+            x_px_l: list[float] = []
+            qty_l: list[float] = []
+            gross_l: list[float] = []
+            comm_l: list[float] = []
+
+            cur_side = 0
+            cur_qty = 0.0
+            avg_entry = 0.0
+            entry_bar = 0
+            peak_qty = 0.0
+            real_gross = 0.0
+            real_comm = 0.0
+            w_exit_num = 0.0
+            closed_tot = 0.0
+
+            for k in range(len(change_idx)):
+                bar_i = int(change_idx[k])
+                px = float(fill_all[k])
+                new_p = float(pos_ch[k])
+                new_side = 1 if new_p > 1e-9 else (-1 if new_p < -1e-9 else 0)
+                if is_fut:
+                    new_qty = abs(new_p) * scale_unit
+                else:
+                    eq_prev = float(equity[bar_i - 1]) if bar_i > 0 else initial_capital
+                    new_qty = max(0.0, (eq_prev * abs(new_p) * scale_unit) / max(px, 1e-12))
+
+                # 1) Closing or flipping existing position
+                if cur_side != 0 and (new_side != cur_side):
+                    q_close = cur_qty
+                    real_gross += (px - avg_entry) * cur_side * (point_value if is_fut else 1.0) * q_close
+                    real_comm += (q_close * comm_unit) if is_fut else (px * q_close * comm_unit)
+                    w_exit_num += px * q_close
+                    closed_tot += q_close
+
+                    e_idx_l.append(entry_bar)
+                    x_idx_l.append(bar_i)
+                    sides_l.append(cur_side)
+                    e_px_l.append(avg_entry)
+                    x_px_l.append(w_exit_num / max(closed_tot, 1e-12))
+                    qty_l.append(peak_qty)
+                    gross_l.append(real_gross)
+                    comm_l.append(real_comm)
+
+                    cur_side = 0
+                    cur_qty = 0.0
+
+                # 2) Opening fresh position (from flat or after flip)
+                if cur_side == 0 and new_side != 0:
+                    cur_side = new_side
+                    cur_qty = new_qty
+                    avg_entry = px
+                    entry_bar = bar_i
+                    peak_qty = new_qty
+                    real_gross = 0.0
+                    real_comm = (new_qty * comm_unit) if is_fut else (px * new_qty * comm_unit)
+                    w_exit_num = 0.0
+                    closed_tot = 0.0
+                elif cur_side != 0 and new_side == cur_side:
+                    if new_qty > cur_qty + 1e-9:
+                        # Same-side scale-in
+                        q_add = new_qty - cur_qty
+                        avg_entry = (avg_entry * cur_qty + px * q_add) / new_qty
+                        cur_qty = new_qty
+                        peak_qty = max(peak_qty, cur_qty)
+                        real_comm += (q_add * comm_unit) if is_fut else (px * q_add * comm_unit)
+                    elif new_qty < cur_qty - 1e-9:
+                        # Same-side partial exit (e.g. 1:2R half TP leaving runner)
+                        q_close = cur_qty - new_qty
+                        real_gross += (px - avg_entry) * cur_side * (point_value if is_fut else 1.0) * q_close
+                        real_comm += (q_close * comm_unit) if is_fut else (px * q_close * comm_unit)
+                        w_exit_num += px * q_close
+                        closed_tot += q_close
+                        cur_qty = new_qty
+
+            n_closed = len(e_idx_l)
+            e_idx_arr = np.asarray(e_idx_l, dtype=np.int64)
+            x_idx_arr = np.asarray(x_idx_l, dtype=np.int64)
+            sides_arr = np.asarray(sides_l, dtype=np.int8)
+            e_px_arr = np.asarray(e_px_l, dtype=np.float64)
+            x_px_arr = np.asarray(x_px_l, dtype=np.float64)
+            bars_held_arr = np.maximum(1, x_idx_arr - e_idx_arr) if n_closed > 0 else np.empty(0, dtype=np.int64)
+            qty_arr = np.asarray(qty_l, dtype=np.float64)
+            gross_arr = np.asarray(gross_l, dtype=np.float64)
+            comm_arr = np.asarray(comm_l, dtype=np.float64)
+            net_arr = gross_arr - comm_arr
+        else:
+            n_closed = 0
+            e_idx_arr = np.empty(0, dtype=np.int64)
+            x_idx_arr = np.empty(0, dtype=np.int64)
+            sides_arr = np.empty(0, dtype=np.int8)
+            e_px_arr = np.empty(0, dtype=np.float64)
+            x_px_arr = np.empty(0, dtype=np.float64)
+            bars_held_arr = np.empty(0, dtype=np.int64)
+            qty_arr = np.empty(0, dtype=np.float64)
+            gross_arr = np.empty(0, dtype=np.float64)
+            comm_arr = np.empty(0, dtype=np.float64)
+            net_arr = np.empty(0, dtype=np.float64)
+
+    # Materialize Python dicts for up to the last 5,000 trades returned to UI (prevents 500-trade truncation on t-stat/verdict)
+    tail_start = max(0, n_closed - 5000)
     tail_trades: list[dict[str, Any]] = []
     for i in range(tail_start, n_closed):
         e_bar = int(e_idx_arr[i])
@@ -1726,6 +1833,26 @@ def _run_vectorized_backtest(
         for i in idx_list
     ]
 
+    # Institutional validation: Deflated Sharpe Ratio (DSR) + CPCV (Purged & Embargoed) + daily PnL map
+    from . import database as _db, quant_validation as _qv
+
+    n_trials_est = 1
+    try:
+        strat_id = strategy.get("id")
+        if strat_id:
+            n_trials_est = max(1, len(_db.list_backtest_runs(str(strat_id))) + 1)
+    except Exception:
+        n_trials_est = 1
+
+    dsr_stats = _qv.compute_deflated_sharpe(daily_ret_arr, n_trials=n_trials_est, periods_per_year=ann_factor)
+    cpcv_stats = _qv.compute_cpcv_validation(
+        daily_ret_arr, n_groups=6, k_test=2, purge_days=2, embargo_days=2, periods_per_year=ann_factor
+    )
+    daily_pnl_map = {
+        str(ts_d)[:10]: round(float(eq_now - eq_prev), 2)
+        for ts_d, eq_now, eq_prev in zip(daily_ts, daily_eq, prev_daily)
+    }
+
     elapsed_ms = round((time.perf_counter() - t0) * 1000, 1)
     metrics = {
         "initial_capital": round(initial_capital, 2),
@@ -1764,6 +1891,12 @@ def _run_vectorized_backtest(
         "l2_depth": l2_schema["depth_levels"],
         "avg_spread": round(avg_spread, 4),
         "diagnostics": diagnostics,
+        "validation": {
+            "dsr": dsr_stats,
+            "cpcv": cpcv_stats,
+            "queue_fill": queue_fill_sensitivity,
+        },
+        "daily_pnl": daily_pnl_map,
         **split_meta,
     }
 
@@ -2109,7 +2242,7 @@ def main():
         "metrics": metrics,
         "equity_curve": equity_curve,
         "drawdown_curve": drawdown_curve,
-        "trades": trades[-500:],
+        "trades": trades[-5000:],
         "monthly_returns": monthly_returns,
     }
     Path(cfg["output_json"]).write_text(json.dumps(out), encoding="utf-8")

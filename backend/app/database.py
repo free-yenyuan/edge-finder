@@ -2,12 +2,14 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import threading
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 DB_PATH = Path(__file__).resolve().parent.parent / "edge_finder.db"
+_DB_WRITE_LOCK = threading.Lock()
 
 DEFAULT_SPECS: dict[str, dict[str, Any]] = {
     "ES": {"market_type": "futures", "point_value": 50.0, "commission": 2.5, "slippage": 0.25, "position_size": 1.0},
@@ -25,8 +27,9 @@ def now_iso() -> str:
 
 
 def get_conn() -> sqlite3.Connection:
-    conn = sqlite3.connect(DB_PATH)
+    conn = sqlite3.connect(DB_PATH, timeout=30.0)
     conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA busy_timeout = 30000;")
     conn.execute("PRAGMA foreign_keys = ON;")
     return conn
 
@@ -34,6 +37,7 @@ def get_conn() -> sqlite3.Connection:
 def init_db() -> None:
     conn = get_conn()
     try:
+        conn.execute("PRAGMA journal_mode = WAL;")
         conn.executescript(
             """
             CREATE TABLE IF NOT EXISTS strategies (
@@ -100,8 +104,63 @@ def init_db() -> None:
                 tokens_json TEXT NOT NULL DEFAULT '{}',
                 created_at TEXT NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS ai_episodes (
+                id TEXT PRIMARY KEY,
+                symbol TEXT NOT NULL,
+                timeframe TEXT NOT NULL,
+                htf_timeframe TEXT NOT NULL,
+                mode TEXT NOT NULL,
+                model_name TEXT NOT NULL DEFAULT '',
+                start_time TEXT NOT NULL,
+                end_time TEXT NOT NULL DEFAULT '',
+                start_index INTEGER NOT NULL DEFAULT 0,
+                cycle TEXT NOT NULL,
+                upper REAL NOT NULL,
+                lower REAL NOT NULL,
+                atr REAL NOT NULL DEFAULT 0,
+                outcome TEXT NOT NULL,
+                gross_r REAL,
+                cost_r REAL,
+                net_r REAL,
+                summary TEXT NOT NULL DEFAULT '',
+                reflection TEXT NOT NULL DEFAULT '',
+                fingerprint_json TEXT NOT NULL DEFAULT '{}',
+                labels_json TEXT NOT NULL DEFAULT '{}',
+                steps_json TEXT NOT NULL DEFAULT '[]',
+                chart_json TEXT NOT NULL DEFAULT '{}',
+                created_at TEXT NOT NULL
+            );
             """
         )
+        ep_cols = {r["name"] for r in conn.execute("PRAGMA table_info(ai_episodes)").fetchall()}
+        if "end_time" not in ep_cols:
+            conn.execute("ALTER TABLE ai_episodes ADD COLUMN end_time TEXT NOT NULL DEFAULT ''")
+        if "reflection" not in ep_cols:
+            conn.execute("ALTER TABLE ai_episodes ADD COLUMN reflection TEXT NOT NULL DEFAULT ''")
+        # Backfill exact end_time for legacy rows from chart/steps JSON so causal card isolation is airtight
+        legacy_rows = conn.execute(
+            "SELECT id, chart_json, steps_json FROM ai_episodes WHERE end_time = '' OR end_time IS NULL"
+        ).fetchall()
+        for lr in legacy_rows:
+            last_ts: int | None = None
+            try:
+                ch = json.loads(lr["chart_json"] or "{}")
+                ltf_c = ch.get("ltf") or []
+                if ltf_c and isinstance(ltf_c[-1], dict) and ltf_c[-1].get("time"):
+                    last_ts = int(ltf_c[-1]["time"])
+            except Exception:
+                pass
+            if last_ts is None:
+                try:
+                    st = json.loads(lr["steps_json"] or "[]")
+                    if st and isinstance(st[-1], dict) and st[-1].get("time"):
+                        last_ts = int(st[-1]["time"])
+                except Exception:
+                    pass
+            if last_ts is not None:
+                end_iso = datetime.fromtimestamp(last_ts, tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+                conn.execute("UPDATE ai_episodes SET end_time = ? WHERE id = ?", (end_iso, lr["id"]))
         conn.commit()
     finally:
         conn.close()
@@ -582,6 +641,241 @@ def delete_experience_card(card_id: str) -> bool:
     conn = get_conn()
     try:
         cur = conn.execute("DELETE FROM experience_cards WHERE id = ?", (card_id,))
+        conn.commit()
+        return cur.rowcount > 0
+    finally:
+        conn.close()
+
+
+# ---- AI Bar-by-Bar Self-Evolving Episodes ----
+
+def save_ai_episode(ep: dict[str, Any]) -> dict[str, Any]:
+    now = now_iso()
+    with _DB_WRITE_LOCK:
+        conn = get_conn()
+        try:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO ai_episodes (
+                    id, symbol, timeframe, htf_timeframe, mode, model_name,
+                    start_time, end_time, start_index, cycle, upper, lower, atr,
+                    outcome, gross_r, cost_r, net_r, summary, reflection,
+                    fingerprint_json, labels_json, steps_json, chart_json, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    ep["id"],
+                    ep["symbol"],
+                    ep["timeframe"],
+                    ep["htf_timeframe"],
+                    ep.get("mode", "rule"),
+                    ep.get("model_name", ""),
+                    ep["start_time"],
+                    ep.get("end_time", ""),
+                    int(ep.get("start_index", 0)),
+                    ep["cycle"],
+                    float(ep["upper"]),
+                    float(ep["lower"]),
+                    float(ep.get("atr", 0.0)),
+                    ep["outcome"],
+                    ep.get("gross_r"),
+                    ep.get("cost_r"),
+                    ep.get("net_r"),
+                    ep.get("summary", ""),
+                    ep.get("reflection", ""),
+                    json.dumps(ep.get("fingerprint") or {}, ensure_ascii=False),
+                    json.dumps(ep.get("labels") or {}, ensure_ascii=False),
+                    json.dumps(ep.get("steps") or [], ensure_ascii=False),
+                    json.dumps(ep.get("chart") or {}, ensure_ascii=False),
+                    now,
+                ),
+            )
+            conn.commit()
+            return {**ep, "created_at": now}
+        finally:
+            conn.close()
+
+
+def get_ai_episode_summary(symbol: str | None = None) -> dict[str, Any]:
+    """Compute exact aggregate KPIs across ALL episodes in SQLite (never truncated by list limit)."""
+    conn = get_conn()
+    try:
+        if symbol:
+            rows = conn.execute(
+                "SELECT net_r, labels_json FROM ai_episodes WHERE symbol = ?",
+                (symbol.upper(),),
+            ).fetchall()
+        else:
+            rows = conn.execute("SELECT net_r, labels_json FROM ai_episodes").fetchall()
+        total = len(rows)
+        filled_rs: list[float] = []
+        mfes: list[float] = []
+        maes: list[float] = []
+        for r in rows:
+            if r["net_r"] is not None:
+                filled_rs.append(float(r["net_r"]))
+                lbl = json.loads(r["labels_json"] or "{}")
+                if lbl.get("mfe_R") is not None:
+                    mfes.append(float(lbl["mfe_R"]))
+                if lbl.get("mae_R") is not None:
+                    maes.append(float(lbl["mae_R"]))
+        filled_n = len(filled_rs)
+        wins_n = sum(1 for x in filled_rs if x > 0)
+        return {
+            "total_episodes": total,
+            "filled_episodes": filled_n,
+            "win_rate_pct": round(100.0 * wins_n / filled_n, 1) if filled_n else 0.0,
+            "total_net_r": round(sum(filled_rs), 3),
+            "avg_mfe_r": round(sum(mfes) / len(mfes), 2) if mfes else 0.0,
+            "avg_mae_r": round(sum(maes) / len(maes), 2) if maes else 0.0,
+        }
+    finally:
+        conn.close()
+
+
+def list_ai_episodes(symbol: str | None = None, limit: int = 500) -> list[dict[str, Any]]:
+    conn = get_conn()
+    try:
+        if symbol:
+            rows = conn.execute(
+                """
+                SELECT id, symbol, timeframe, htf_timeframe, mode, model_name,
+                       start_time, end_time, cycle, upper, lower, atr, outcome,
+                       gross_r, cost_r, net_r, summary, reflection, labels_json, created_at
+                FROM ai_episodes WHERE symbol = ? ORDER BY created_at DESC LIMIT ?
+                """,
+                (symbol.upper(), limit),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                """
+                SELECT id, symbol, timeframe, htf_timeframe, mode, model_name,
+                       start_time, end_time, cycle, upper, lower, atr, outcome,
+                       gross_r, cost_r, net_r, summary, reflection, labels_json, created_at
+                FROM ai_episodes ORDER BY created_at DESC LIMIT ?
+                """,
+                (limit,),
+            ).fetchall()
+        return [
+            {
+                "id": r["id"],
+                "symbol": r["symbol"],
+                "timeframe": r["timeframe"],
+                "htf_timeframe": r["htf_timeframe"],
+                "mode": r["mode"],
+                "model_name": r["model_name"],
+                "start_time": r["start_time"],
+                "end_time": r["end_time"],
+                "cycle": r["cycle"],
+                "upper": r["upper"],
+                "lower": r["lower"],
+                "atr": r["atr"],
+                "outcome": r["outcome"],
+                "gross_r": r["gross_r"],
+                "cost_r": r["cost_r"],
+                "net_r": r["net_r"],
+                "summary": r["summary"],
+                "reflection": r["reflection"],
+                "labels": json.loads(r["labels_json"] or "{}"),
+                "created_at": r["created_at"],
+            }
+            for r in rows
+        ]
+    finally:
+        conn.close()
+
+
+def list_ai_episodes_for_cards(
+    timeframe: str,
+    before_time: str | None = None,
+    limit: int = 300,
+) -> list[dict[str, Any]]:
+    conn = get_conn()
+    try:
+        if before_time:
+            rows = conn.execute(
+                """
+                SELECT id, symbol, timeframe, start_time, end_time, cycle, outcome, net_r, summary, reflection,
+                       fingerprint_json, labels_json, created_at
+                FROM ai_episodes
+                WHERE timeframe = ? AND net_r IS NOT NULL
+                  AND end_time != '' AND end_time < ?
+                ORDER BY start_time DESC LIMIT ?
+                """,
+                (timeframe, before_time, limit),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                """
+                SELECT id, symbol, timeframe, start_time, end_time, cycle, outcome, net_r, summary, reflection,
+                       fingerprint_json, labels_json, created_at
+                FROM ai_episodes
+                WHERE timeframe = ? AND net_r IS NOT NULL
+                ORDER BY start_time DESC LIMIT ?
+                """,
+                (timeframe, limit),
+            ).fetchall()
+        return [
+            {
+                "id": r["id"],
+                "symbol": r["symbol"],
+                "timeframe": r["timeframe"],
+                "start_time": r["start_time"],
+                "cycle": r["cycle"],
+                "outcome": r["outcome"],
+                "net_r": r["net_r"],
+                "summary": r["summary"],
+                "reflection": r["reflection"],
+                "fingerprint": json.loads(r["fingerprint_json"] or "{}"),
+                "labels": json.loads(r["labels_json"] or "{}"),
+                "created_at": r["created_at"],
+            }
+            for r in rows
+        ]
+    finally:
+        conn.close()
+
+
+def get_ai_episode(episode_id: str) -> dict[str, Any] | None:
+    conn = get_conn()
+    try:
+        r = conn.execute("SELECT * FROM ai_episodes WHERE id = ?", (episode_id,)).fetchone()
+        if not r:
+            return None
+        return {
+            "id": r["id"],
+            "symbol": r["symbol"],
+            "timeframe": r["timeframe"],
+            "htf_timeframe": r["htf_timeframe"],
+            "mode": r["mode"],
+            "model_name": r["model_name"],
+            "start_time": r["start_time"],
+            "end_time": r["end_time"],
+            "start_index": r["start_index"],
+            "cycle": r["cycle"],
+            "upper": r["upper"],
+            "lower": r["lower"],
+            "atr": r["atr"],
+            "outcome": r["outcome"],
+            "gross_r": r["gross_r"],
+            "cost_r": r["cost_r"],
+            "net_r": r["net_r"],
+            "summary": r["summary"],
+            "reflection": r["reflection"],
+            "fingerprint": json.loads(r["fingerprint_json"] or "{}"),
+            "labels": json.loads(r["labels_json"] or "{}"),
+            "steps": json.loads(r["steps_json"] or "[]"),
+            "chart": json.loads(r["chart_json"] or "{}"),
+            "created_at": r["created_at"],
+        }
+    finally:
+        conn.close()
+
+
+def delete_ai_episode(episode_id: str) -> bool:
+    conn = get_conn()
+    try:
+        cur = conn.execute("DELETE FROM ai_episodes WHERE id = ?", (episode_id,))
         conn.commit()
         return cur.rowcount > 0
     finally:

@@ -1,6 +1,6 @@
-# EdgeFinder — AI 量化策略研发与极速回测工作台
+# EdgeFinder — Point-in-Time 量化研究、微观结构撮合与 Reflexion 回测平台
 
-EdgeFinder 是一款面向期货与加密货币交易员的 AI 量化策略研发与回测平台，内置 **200x 极速 NumPy 向量化引擎（支持 4,000 万+ 行 1s MBO 回测与实时进度条）**、**IS / OOS / FULL 三步防过拟合验证**、**净 R 反事实复盘与 R² 6 体制切片**、**策略研发经验记忆库（RAG 自我进化）**、**L1 / L2 / L3 MBO / Volume Profile / OPT 期权雷达**、**TradingView v5 专业图表** 以及 **MCP Server** 外部 Agent 接入能力。
+EdgeFinder 是一个面向 CME 期货（`GLBX.MDP3` **Market-by-Order / L3** 逐笔委托流）与加密货币的 **Point-in-Time (PIT)** 量化研究、微观结构撮合与 **Reflexion** 情景记忆回测平台。它以纯 NumPy 向量化内核（`FastVectorEngine`）在千万级数据上执行带盘中 **Limit-TP / Stop-SL 撮合与队列成交模型**的精确仿真（`\$0.00` 资金对账），结合 **Order Flow Imbalance (OFI)**、盘口吸收/冰山补墙等 L3 因子、**Volatility Targeting** 动态定仓与 **Regime-Conditional** 切片诊断；面向统计稳健性引入 **CPCV（Purged & Embargoed）** 与 **Deflated Sharpe Ratio (DSR)** 防范多重检验选择偏差；并内置 **First-Hitting-Time** 双屏障蒙特卡洛评估模块，分别支持面向 Prop Firm 考核的高频高胜率组合与面向实盘复利的低频高盈亏比策略。
 
 ---
 

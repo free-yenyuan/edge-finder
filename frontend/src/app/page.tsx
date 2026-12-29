@@ -3,12 +3,17 @@
 import React, { useCallback, useEffect, useState } from "react";
 import {
   ArrowLeft,
+  BarChart3,
   Bot,
+  Cpu,
   Database,
+  LayoutGrid,
   PanelRightClose,
   PanelRightOpen,
+  PlayCircle,
   Plus,
-  Settings,
+  SlidersHorizontal,
+  Terminal,
 } from "lucide-react";
 import {
   api,
@@ -26,6 +31,8 @@ import { DataCenterView } from "@/components/DataCenterView";
 import { AgentChat } from "@/components/AgentChat";
 import { BacktestPanel } from "@/components/BacktestPanel";
 import { CompareView } from "@/components/CompareView";
+import { EpisodeReplayView } from "@/components/EpisodeReplayView";
+import { EdgeFinderLogo } from "@/components/EdgeFinderLogo";
 import { NewStrategyModal } from "@/components/NewStrategyModal";
 import { SettingsModal } from "@/components/SettingsModal";
 import { McpModal } from "@/components/McpModal";
@@ -33,8 +40,8 @@ import { McpModal } from "@/components/McpModal";
 export default function HomePage() {
   const [strategies, setStrategies] = useState<Strategy[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [viewMode, setViewMode] = useState<"hub" | "detail" | "compare" | "data">("hub");
-  const [copilotOpen, setCopilotOpen] = useState(true);
+  const [viewMode, setViewMode] = useState<"hub" | "detail" | "compare" | "data" | "episodes">("hub");
+  const [copilotOpen, setCopilotOpen] = useState(false);
   const [copilotWidth, setCopilotWidth] = useState<number>(380);
   const [resizingCopilot, setResizingCopilot] = useState(false);
 
@@ -254,92 +261,163 @@ export default function HomePage() {
 
   const selectedRun = runs.find((r) => r.id === selectedRunId) || runs[0] || null;
 
+  const topbarTitle =
+    viewMode === "hub"
+      ? "量化策略研发库"
+      : viewMode === "compare"
+        ? "Prop 双屏障评估与多策略组合对比"
+        : viewMode === "episodes"
+          ? "AI 逐棒 Reflexion 回测"
+          : viewMode === "data"
+            ? "MBO / 多周期本地数据中心"
+            : activeStrategy?.name || "策略工作台";
+
   return (
-    <div className="editorial-shell">
-      {/* Top Minimal Editorial Navigation */}
-      <header className="editorial-topbar">
-        <button type="button" className="editorial-brand" onClick={handleOpenHub}>
-          <span className="editorial-brand-mark mono">EF</span>
-          <span className="editorial-brand-name">EdgeFinder</span>
-        </button>
-
-        <nav className="editorial-nav" aria-label="主导航">
+    <div className="desk-shell">
+      {/* 56px Vernier Studio Slim Instrument Rail */}
+      <aside className="desk-rail" aria-label="工作区导航">
+        <div className="desk-nav-group">
           <button
             type="button"
-            className={`editorial-nav-link ${viewMode === "hub" ? "active" : ""}`}
+            className="desk-brand-icon"
             onClick={handleOpenHub}
+            title="EdgeFinder — 量化研究与订单流工作台"
+            aria-label="EdgeFinder 首页"
+            style={{ background: "transparent", border: "none", padding: 0, boxShadow: "none" }}
           >
-            策略总览 <span className="mono nav-count">{strategies.length}</span>
+            <EdgeFinderLogo size={34} />
           </button>
-          <button
-            type="button"
-            className={`editorial-nav-link ${viewMode === "compare" ? "active" : ""}`}
-            onClick={handleOpenCompare}
-          >
-            多策略横向对比
-          </button>
-          <button
-            type="button"
-            className={`editorial-nav-link ${viewMode === "data" ? "active" : ""}`}
-            onClick={() => {
-              setViewMode("data");
-              loadMeta();
-            }}
-          >
-            本地数据源 <span className="mono nav-count">{datasets.length}</span>
-          </button>
-          <button
-            type="button"
-            className="editorial-nav-link"
-            onClick={() => setSettingsTab("llm")}
-          >
-            <span
-              className={`status-dot ${llmSettings?.has_api_key ? "live" : "demo"}`}
-              style={{ marginRight: 6 }}
-            />
-            {llmSettings?.has_api_key ? llmSettings.model : "AI 演示模式"}
-          </button>
-          <button
-            type="button"
-            className="editorial-nav-link"
-            onClick={() => setShowMcpModal(true)}
-            title="查看 MCP 连接方式与可用工具"
-          >
-            <span
-              className={`status-dot ${mcpInfo?.available ? "live" : "demo"}`}
-              style={{ marginRight: 6 }}
-            />
-            MCP
-            {mcpInfo?.available && (
-              <span className="mono nav-count">{mcpInfo.tool_count}</span>
-            )}
-          </button>
-        </nav>
 
-        <div className="editorial-top-actions">
           <button
             type="button"
-            className="btn-secondary"
+            className={`desk-nav-item ${viewMode === "hub" || viewMode === "detail" ? "active" : ""}`}
+            onClick={handleOpenHub}
+            title={`策略库 (${strategies.length})`}
+            aria-label="策略库"
+          >
+            <LayoutGrid size={17} />
+            {strategies.length > 0 && <span className="desk-nav-pip mono">{strategies.length}</span>}
+          </button>
+
+          <button
+            type="button"
+            className={`desk-nav-item ${viewMode === "compare" ? "active" : ""}`}
+            onClick={handleOpenCompare}
+            title="Prop 双屏障考核 & 多策略对比"
+            aria-label="Prop 考核与对比"
+          >
+            <BarChart3 size={17} />
+          </button>
+
+          <button
+            type="button"
+            className={`desk-nav-item ${viewMode === "episodes" ? "active" : ""}`}
+            onClick={() => setViewMode("episodes")}
+            title="AI 逐棒自进化回测"
+            aria-label="AI 逐棒回测"
+          >
+            <PlayCircle size={17} />
+          </button>
+
+          <button
+            type="button"
+            className={`desk-nav-item ${viewMode === "data" ? "active" : ""}`}
             onClick={() => {
               setViewMode("data");
               loadMeta();
             }}
+            title={`MBO 数据中心 (${datasets.length})`}
+            aria-label="数据中心"
           >
-            <Database size={14} /> 导入数据
-          </button>
-          <button
-            id="new-strategy-btn"
-            type="button"
-            className="btn-primary"
-            onClick={() => setShowNewModal(true)}
-          >
-            <Plus size={15} /> 新建策略
+            <Database size={17} />
           </button>
         </div>
-      </header>
 
-      {/* Main Content Area */}
-      <main className="editorial-main">
+        {/* Bottom System Icons: LLM Model & MCP */}
+        <div className="desk-rail-footer">
+          <button
+            type="button"
+            className="desk-nav-item"
+            onClick={() => setSettingsTab("llm")}
+            title={`AI 模型配置: ${llmSettings?.has_api_key ? llmSettings.model : "演示模式"}`}
+            aria-label="AI 模型配置"
+          >
+            <SlidersHorizontal size={16} />
+          </button>
+          <button
+            type="button"
+            className="desk-nav-item"
+            onClick={() => setShowMcpModal(true)}
+            title={`MCP Server (${mcpInfo?.available ? `${mcpInfo.tool_count} 工具` : "未启用"})`}
+            aria-label="MCP Server"
+          >
+            <Terminal size={16} />
+          </button>
+        </div>
+      </aside>
+
+      {/* Right Main Area: 48px Vernier Calibration Topbar + Active Workspace */}
+      <div className="desk-content">
+        <header className="desk-topbar">
+          <div className="desk-topbar-left">
+            {viewMode === "detail" && (
+              <button
+                type="button"
+                className="btn-ghost"
+                style={{ padding: "4px 8px", fontSize: 12 }}
+                onClick={handleOpenHub}
+              >
+                <ArrowLeft size={14} /> 策略库
+              </button>
+            )}
+            <span className="desk-topbar-title" style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
+              <span style={{ fontWeight: 600, letterSpacing: "-0.02em", color: "#F3F4F6" }}>EdgeFinder</span>
+              <span style={{ color: "var(--border-strong)", fontWeight: 300 }}>/</span>
+              <span style={{ color: "var(--text-secondary)", fontWeight: 400 }}>{topbarTitle}</span>
+            </span>
+            {viewMode === "detail" && activeStrategy && (
+              <span className="desk-topbar-meta mono">
+                <span className="desk-pill">{activeStrategy.symbol}</span>
+                <span className="desk-pill">{activeStrategy.timeframe}</span>
+              </span>
+            )}
+            {runningManual && backtestProgress && (
+              <span className="desk-pill emerald mono">
+                回测中 {backtestProgress.percent}% · {backtestProgress.stage}
+              </span>
+            )}
+          </div>
+
+          <div className="desk-topbar-right">
+            <span className="vernier-led mono">
+              <span className="vernier-led-dot" />
+              {datasets.length > 0 ? `${datasets.length} 数据集 · PIT 就绪` : "PIT 就绪"}
+            </span>
+            {viewMode === "detail" && (
+              <button
+                type="button"
+                className="btn-secondary"
+                style={{ padding: "5px 10px", fontSize: 12 }}
+                onClick={() => setCopilotOpen((v) => !v)}
+              >
+                {copilotOpen ? <PanelRightClose size={14} /> : <PanelRightOpen size={14} />}
+                {copilotOpen ? "收起副驾驶" : "AI 副驾驶"}
+              </button>
+            )}
+            <button
+              id="new-strategy-btn"
+              type="button"
+              className="btn-primary"
+              style={{ padding: "6px 13px", fontSize: 12.5 }}
+              onClick={() => setShowNewModal(true)}
+            >
+              <Plus size={14} /> 新建策略
+            </button>
+          </div>
+        </header>
+
+        {/* Main Content Area */}
+        <main className="desk-main">
         {bootError ? (
           <div className="empty-state" style={{ height: "100%" }}>
             <div className="error-banner" style={{ maxWidth: 480 }}>
@@ -370,6 +448,8 @@ export default function HomePage() {
             items={compareItems}
             onSelectStrategy={handleSelectStrategy}
           />
+        ) : viewMode === "episodes" ? (
+          <EpisodeReplayView llmSettings={llmSettings} />
         ) : activeStrategy ? (
           <div
             className={`detail-studio ${copilotOpen ? "with-copilot" : ""}`}
@@ -449,7 +529,8 @@ export default function HomePage() {
             <div style={{ fontSize: 15, fontWeight: 600 }}>正在加载策略工作台...</div>
           </div>
         )}
-      </main>
+        </main>
+      </div>
 
       {showNewModal && (
         <NewStrategyModal

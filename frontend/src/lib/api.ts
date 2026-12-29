@@ -41,6 +41,75 @@ export interface ExperienceCard {
   created_at: string;
 }
 
+export interface InstitutionalValidation {
+  dsr?: {
+    dsr_pct: number;
+    psr_pct: number;
+    sr_per_period: number;
+    sr_benchmark_per_period: number;
+    sr_annualized: number;
+    sr_benchmark_annualized: number;
+    skewness: number;
+    kurtosis: number;
+    sample_length: number;
+    n_trials: number;
+  };
+  cpcv?: {
+    available: boolean;
+    n_groups: number;
+    k_test: number;
+    n_paths: number;
+    oos_sharpe_mean: number;
+    oos_sharpe_median: number;
+    oos_sharpe_min: number;
+    oos_sharpe_max: number;
+    positive_oos_ratio_pct: number;
+    pbo_pct: number;
+    paths: Array<{ split_id: number; test_groups: number[]; is_sharpe: number; oos_sharpe: number; oos_return_pct: number }>;
+  };
+  queue_fill?: {
+    tick_size: number;
+    tp_total: number;
+    tp_penetrated: number;
+    tp_exact_touch: number;
+    exact_touch_pct: number;
+    conservative_50pct_pnl_drag: number;
+    conservative_50pct_net_pnl: number;
+  } | null;
+}
+
+export interface PropSimResponse {
+  strategies: string[];
+  hist_days: number;
+  n_sims: number;
+  config: {
+    account_size: number;
+    profit_target: number;
+    max_drawdown: number;
+    drawdown_type: "trailing" | "static";
+    lock_trailing_at_initial: boolean;
+    daily_loss_limit: number | null;
+    max_days: number;
+  };
+  single_pass_rate_pct: number;
+  bust_rate_pct: number;
+  timeout_rate_pct: number;
+  pass_within_2_pct: number;
+  pass_within_3_pct: number;
+  pass_within_4_pct: number;
+  avg_days_to_pass: number;
+  median_days_to_pass: number;
+  avg_days_to_bust: number;
+  mc_drawdown_p50: number;
+  mc_drawdown_p75: number;
+  mc_drawdown_p95: number;
+  portfolio_daily_mean: number;
+  portfolio_daily_std: number;
+  worst_joint_day: { date: string; pnl: number };
+  best_joint_day: { date: string; pnl: number };
+  correlation_matrix: number[][];
+}
+
 export interface BacktestMetrics {
   initial_capital: number;
   final_equity: number;
@@ -66,6 +135,7 @@ export interface BacktestMetrics {
   start_date: string;
   end_date: string;
   engine?: string;
+  data_level?: string;
   split_mode?: "is" | "oos" | "full";
   is_ratio?: number;
   split_date?: string;
@@ -76,6 +146,8 @@ export interface BacktestMetrics {
   is_bars?: number;
   oos_bars?: number;
   diagnostics?: CounterfactualDiagnostics;
+  validation?: InstitutionalValidation;
+  daily_pnl?: Record<string, number>;
 }
 
 export interface EquityPoint {
@@ -126,6 +198,112 @@ export interface TradeRecord {
   note?: string;
   user_note?: string;
   overlays?: TradeOverlay[];
+}
+
+export interface EpisodeSummaryItem {
+  id: string;
+  symbol: string;
+  timeframe: string;
+  htf_timeframe: string;
+  mode: string;
+  model_name: string;
+  start_time: string;
+  cycle: string;
+  upper: number;
+  lower: number;
+  atr: number;
+  outcome: string;
+  gross_r: number | null;
+  cost_r: number | null;
+  net_r: number | null;
+  summary: string;
+  reflection?: string;
+  labels: Record<string, number | string>;
+  created_at: string;
+}
+
+export interface EpisodeStep {
+  step_type: "plan" | "rezone" | "decide" | "filled" | "tp1_half" | "exit";
+  bar_index: number;
+  time: number;
+  cycle?: string;
+  upper?: number;
+  lower?: number;
+  skip?: number;
+  touched?: string[];
+  action?: string;
+  side?: string;
+  entry?: number;
+  sl?: number;
+  tp1?: number;
+  tp2?: number;
+  price?: number;
+  new_sl?: number;
+  exit_price?: number;
+  outcome?: string;
+  net_r?: number;
+  applied?: boolean;
+  reject_reason?: string;
+  reason?: string;
+  facts?: Record<string, unknown>;
+  cards_used?: string[];
+  trace?: Record<string, unknown>;
+}
+
+export interface EpisodeDetail extends EpisodeSummaryItem {
+  start_index: number;
+  fingerprint: Record<string, unknown>;
+  steps: EpisodeStep[];
+  chart: {
+    ltf: Array<{
+      bar_index: number;
+      time: number;
+      open: number;
+      high: number;
+      low: number;
+      close: number;
+      volume: number;
+      ema20: number;
+    }>;
+    htf: Array<{
+      time: number;
+      open: number;
+      high: number;
+      low: number;
+      close: number;
+      ema20: number;
+    }>;
+    zone_atr_mult: number;
+  };
+}
+
+export interface EpisodeListResponse {
+  episodes: EpisodeSummaryItem[];
+  summary: {
+    total_episodes: number;
+    filled_episodes: number;
+    win_rate_pct: number;
+    total_net_r: number;
+    avg_mfe_r: number;
+    avg_mae_r: number;
+  };
+}
+
+export interface EpisodeTaskStatus {
+  task_id: string;
+  status: "running" | "done" | "error";
+  progress: number;
+  stage: string;
+  completed: Array<{
+    id: string;
+    symbol: string;
+    timeframe: string;
+    cycle: string;
+    outcome: string;
+    net_r: number | null;
+    start_time: string;
+  }>;
+  error: string | null;
 }
 
 export interface MonthlyReturn {
@@ -234,6 +412,23 @@ export interface McpInfo {
   sse_command: string;
 }
 
+export interface FootprintCell {
+  p: number;  // price bucket
+  b: number;  // aggressive buy volume
+  s: number;  // aggressive sell volume
+  ab: number; // L3 add bid resting volume
+  aa: number; // L3 add ask resting volume
+}
+
+export interface VolumeProfileBin {
+  price: number;
+  buy: number;
+  sell: number;
+  total: number;
+  add_bid: number;
+  add_ask: number;
+}
+
 export interface CandleBar {
   time: number;
   open: number;
@@ -241,6 +436,14 @@ export interface CandleBar {
   low: number;
   close: number;
   volume: number;
+  buy_vol?: number;
+  sell_vol?: number;
+  delta?: number;
+  cvd?: number;
+  ofi?: number;
+  add_bid?: number;
+  add_ask?: number;
+  fp?: FootprintCell[];
 }
 
 export interface TradeCandlesResponse {
@@ -248,7 +451,15 @@ export interface TradeCandlesResponse {
   timeframe: string;
   entry_unix: number;
   exit_unix: number;
+  has_mbo?: boolean;
+  cluster_step?: number;
   candles: CandleBar[];
+  volume_profile?: {
+    poc: number | null;
+    vah: number | null;
+    val: number | null;
+    bins: VolumeProfileBin[];
+  };
 }
 
 export interface BacktestProgress {
@@ -726,4 +937,46 @@ export const api = {
         body: JSON.stringify(payload),
       }
     ),
+  listEpisodes: (symbol?: string, limit = 500) => {
+    const qs = new URLSearchParams({ limit: String(limit) });
+    if (symbol) qs.set("symbol", symbol);
+    return request<EpisodeListResponse>(`/api/episodes?${qs.toString()}`);
+  },
+  getEpisode: (episodeId: string) => request<EpisodeDetail>(`/api/episodes/${episodeId}`),
+  deleteEpisode: (episodeId: string) =>
+    request<{ status: string; deleted: string }>(`/api/episodes/${episodeId}`, {
+      method: "DELETE",
+    }),
+  runEpisodes: (payload: {
+    symbol: string;
+    timeframe: string;
+    htf_timeframe?: string;
+    count: number;
+    mode: "rule" | "llm";
+    use_cards: boolean;
+    start_date?: string;
+    max_bars?: number;
+  }) =>
+    request<EpisodeTaskStatus>("/api/episodes/run", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  getEpisodeTask: (taskId: string) =>
+    request<EpisodeTaskStatus>(`/api/episodes/tasks/${taskId}`),
+  simulatePropChallenge: (payload: {
+    strategy_ids: string[];
+    scales?: Record<string, number>;
+    account_size: number;
+    profit_target: number;
+    max_drawdown: number;
+    drawdown_type: "trailing" | "static";
+    lock_trailing_at_initial?: boolean;
+    daily_loss_limit?: number | null;
+    max_days: number;
+    n_sims?: number;
+  }) =>
+    request<PropSimResponse>("/api/prop/simulate", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
 };

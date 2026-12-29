@@ -19,17 +19,17 @@ import {
   RotateCcw,
   Trophy,
 } from "lucide-react";
-import type { CompareItem } from "@/lib/api";
+import { api, type CompareItem, type PropSimResponse } from "@/lib/api";
 
 const SERIES_COLORS = [
-  "#10b981", // emerald
-  "#38bdf8", // sky
-  "#f59e0b", // amber
-  "#c084fc", // purple
-  "#f43f5e", // rose
-  "#a3e635", // lime
-  "#fb923c", // orange
-  "#2dd4bf", // teal
+  "#FF6B2C", // signal orange (rank 1)
+  "#2DD4BF", // openmarket teal (rank 2)
+  "#60A5FA", // sky blue (rank 3)
+  "#8A94A6", // muted graphite 1
+  "#737D8E", // muted graphite 2
+  "#606A7A", // muted graphite 3
+  "#9BA4B4", // muted silver
+  "#565F6E", // muted slate
 ];
 
 function parseTsToUnix(ts: string): number {
@@ -69,14 +69,86 @@ export function CompareView({
   const hostRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<IChartApi | null>(null);
 
-  // Initialize selectedIds to all strategies with a successful run when items load
+  // First-Hitting-Time Prop Firm Dual-Barrier Monte Carlo Simulator state
+  const [propAccount, setPropAccount] = useState(50000);
+  const [propTarget, setPropTarget] = useState(3000);
+  const [propMaxDd, setPropMaxDd] = useState(2000);
+  const [propDdType, setPropDdType] = useState<"trailing" | "static">("trailing");
+  const [propMaxDays, setPropMaxDays] = useState(20);
+  const [propScale, setPropScale] = useState(1.0);
+  const [propRunning, setPropRunning] = useState(false);
+  const [propError, setPropError] = useState<string | null>(null);
+  const [propResult, setPropResult] = useState<PropSimResponse | null>(null);
+
+  const handleRunPropSim = async () => {
+    const ids = activeItems.map((it) => it.strategy.id);
+    if (ids.length === 0) {
+      setPropError("请先在上方勾选至少 1 个已完成回测的策略");
+      return;
+    }
+    setPropRunning(true);
+    setPropError(null);
+    try {
+      const scales: Record<string, number> = {};
+      for (const id of ids) scales[id] = propScale;
+      const res = await api.simulatePropChallenge({
+        strategy_ids: ids,
+        scales,
+        account_size: propAccount,
+        profit_target: propTarget,
+        max_drawdown: propMaxDd,
+        drawdown_type: propDdType,
+        lock_trailing_at_initial: true,
+        max_days: propMaxDays,
+        n_sims: 10000,
+      });
+      setPropResult(res);
+    } catch (err) {
+      setPropError(err instanceof Error ? err.message : "蒙特卡洛仿真失败");
+    } finally {
+      setPropRunning(false);
+    }
+  };
+
+  // Initialize selectedIds to top 3 strategies with a successful run when items load
+  const autoSimDoneRef = useRef(false);
   useEffect(() => {
+    const valid = items
+      .filter((it) => it.latest_success_run)
+      .sort(
+        (a, b) =>
+          (b.latest_success_run?.metrics?.sharpe_ratio ?? -999) -
+          (a.latest_success_run?.metrics?.sharpe_ratio ?? -999)
+      );
+    if (valid.length === 0) return;
+
     setSelectedIds((prev) => {
       if (prev.size > 0) return prev;
-      return new Set(
-        items.filter((it) => it.latest_success_run).map((it) => it.strategy.id)
-      );
+      return new Set(valid.slice(0, 3).map((it) => it.strategy.id));
     });
+
+    if (!autoSimDoneRef.current) {
+      autoSimDoneRef.current = true;
+      const topIds = valid.slice(0, 3).map((it) => it.strategy.id);
+      const scales: Record<string, number> = {};
+      for (const id of topIds) scales[id] = propScale;
+      setPropRunning(true);
+      api
+        .simulatePropChallenge({
+          strategy_ids: topIds,
+          scales,
+          account_size: propAccount,
+          profit_target: propTarget,
+          max_drawdown: propMaxDd,
+          drawdown_type: propDdType,
+          lock_trailing_at_initial: true,
+          max_days: propMaxDays,
+          n_sims: 2500,
+        })
+        .then((res) => setPropResult(res))
+        .catch(() => {})
+        .finally(() => setPropRunning(false));
+    }
   }, [items]);
 
   // Assign stable color per strategy
@@ -156,29 +228,29 @@ export function CompareView({
       width: container.clientWidth || 900,
       height: 330,
       layout: {
-        background: { type: ColorType.Solid, color: "transparent" },
-        textColor: "#687385",
+        background: { type: ColorType.Solid, color: "#0D0F12" },
+        textColor: "#87909B",
         fontFamily: "JetBrains Mono, ui-monospace, monospace",
         fontSize: 11,
         attributionLogo: false,
       },
       grid: {
-        vertLines: { color: "rgba(255, 255, 255, 0.03)" },
-        horzLines: { color: "rgba(255, 255, 255, 0.045)" },
+        vertLines: { visible: false },
+        horzLines: { color: "rgba(255, 255, 255, 0.04)", style: LineStyle.Dashed },
       },
       crosshair: {
         mode: CrosshairMode.Normal,
         vertLine: {
-          color: "rgba(255, 255, 255, 0.24)",
+          color: "rgba(255, 255, 255, 0.22)",
           width: 1,
           style: LineStyle.Dashed,
-          labelBackgroundColor: "#1b2028",
+          labelBackgroundColor: "#202327",
         },
         horzLine: {
           color: "rgba(255, 255, 255, 0.16)",
           width: 1,
           style: LineStyle.Dashed,
-          labelBackgroundColor: "#1b2028",
+          labelBackgroundColor: "#202327",
         },
       },
       rightPriceScale: {
@@ -204,19 +276,19 @@ export function CompareView({
       labelByTime: Map<number, string>;
     }> = [];
 
-    for (const it of activeItems) {
-      const color = colorMap.get(it.strategy.id) || "#10b981";
+    activeItems.forEach((it, idx) => {
+      const color = colorMap.get(it.strategy.id) || "#2DD4BF";
       const run = it.latest_success_run!;
       const cap = Math.max(1, it.strategy.initial_capital);
 
       const line = chart.addSeries(LineSeries, {
         color,
-        lineWidth: 2,
+        lineWidth: idx < 3 ? 2 : 1,
         priceFormat: {
           type: "custom",
           formatter: (p: number) => `${p > 0 ? "+" : ""}${p.toFixed(Math.abs(p) < 10 ? 1 : 0)}%`,
         },
-        lastValueVisible: true,
+        lastValueVisible: idx === 0,
         priceLineVisible: false,
       });
 
@@ -251,7 +323,7 @@ export function CompareView({
         api: line,
         labelByTime,
       });
-    }
+    });
 
     // Add subtle 0% baseline line on first series
     if (seriesMeta.length > 0) {
@@ -332,94 +404,31 @@ export function CompareView({
   };
 
   return (
-    <div className="cmp-page">
-      {/* Editorial Hero Header + Leader Summary Strip */}
-      <section className="hub-hero">
-        <div>
-          <h1 className="editorial-title">多策略横向对比</h1>
-          <p className="hub-subtitle">
-            勾选任意策略在 TradingView 画布上叠加对比收益率与水下回撤，点击列头实时排行
-          </p>
+    <div className="prop-lab-page">
+      {/* Sticky Selection & Market Filter Bar (stays visible while scrolling!) */}
+      <div className="prop-sticky-bar">
+        <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+          <div className="desk-seg">
+            <button type="button" className={`desk-seg-btn ${marketFilter === "all" ? "active" : ""}`} onClick={() => setMarketFilter("all")}>
+              全部 <span className="mono text-muted">{items.length}</span>
+            </button>
+            <button type="button" className={`desk-seg-btn ${marketFilter === "futures" ? "active" : ""}`} onClick={() => setMarketFilter("futures")}>
+              CME 期货
+            </button>
+            <button type="button" className={`desk-seg-btn ${marketFilter === "crypto" ? "active" : ""}`} onClick={() => setMarketFilter("crypto")}>
+              加密货币
+            </button>
+          </div>
+          <span className="mono text-muted" style={{ fontSize: 11.5 }}>
+            已选 <strong className="text-emerald">{activeItems.length}</strong> / {filteredItems.length}
+          </span>
         </div>
 
-        <div className="hub-summary mono">
-          <div className="hub-sum-item">
-            <span className="hub-sum-label">已勾选对比</span>
-            <span className="hub-sum-value">
-              {activeItems.length} / {filteredItems.length}
-            </span>
-          </div>
-          <div className="hub-sum-divider" />
-          <div className="hub-sum-item">
-            <span className="hub-sum-label">最高总收益</span>
-            <span className="hub-sum-value text-emerald">
-              {leaders.bestRet
-                ? `${(leaders.bestRet.latest_success_run!.metrics.total_return_pct ?? 0) >= 0 ? "+" : ""}${(
-                    leaders.bestRet.latest_success_run!.metrics.total_return_pct ?? 0
-                  ).toFixed(1)}%`
-                : "—"}
-              {leaders.bestRet && (
-                <span className="hub-sum-sub"> {leaders.bestRet.strategy.symbol}</span>
-              )}
-            </span>
-          </div>
-          <div className="hub-sum-divider" />
-          <div className="hub-sum-item">
-            <span className="hub-sum-label">最高夏普</span>
-            <span className="hub-sum-value">
-              {leaders.bestSharpe
-                ? (leaders.bestSharpe.latest_success_run!.metrics.sharpe_ratio ?? 0).toFixed(2)
-                : "—"}
-              {leaders.bestSharpe && (
-                <span className="hub-sum-sub"> {leaders.bestSharpe.strategy.symbol}</span>
-              )}
-            </span>
-          </div>
-          <div className="hub-sum-divider" />
-          <div className="hub-sum-item">
-            <span className="hub-sum-label">最小回撤</span>
-            <span className="hub-sum-value text-crimson">
-              {leaders.bestDd
-                ? `${(leaders.bestDd.latest_success_run!.metrics.max_drawdown_pct ?? 0).toFixed(1)}%`
-                : "—"}
-              {leaders.bestDd && (
-                <span className="hub-sum-sub"> {leaders.bestDd.strategy.symbol}</span>
-              )}
-            </span>
-          </div>
-        </div>
-      </section>
-
-      {/* Filter & Quick Selection Bar */}
-      <section className="cmp-toolbar">
-        <div className="hub-filter-pills">
+        <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
           <button
             type="button"
-            className={`hub-pill ${marketFilter === "all" ? "active" : ""}`}
-            onClick={() => setMarketFilter("all")}
-          >
-            全部策略 ({items.length})
-          </button>
-          <button
-            type="button"
-            className={`hub-pill ${marketFilter === "futures" ? "active" : ""}`}
-            onClick={() => setMarketFilter("futures")}
-          >
-            CME 期货 ({items.filter((i) => i.strategy.market_type === "futures").length})
-          </button>
-          <button
-            type="button"
-            className={`hub-pill ${marketFilter === "crypto" ? "active" : ""}`}
-            onClick={() => setMarketFilter("crypto")}
-          >
-            加密货币 ({items.filter((i) => i.strategy.market_type === "crypto").length})
-          </button>
-        </div>
-
-        <div className="cmp-quick-select">
-          <button
-            type="button"
-            className="tv-toggle"
+            className="btn-ghost"
+            style={{ padding: "4px 8px", fontSize: 11.5 }}
             onClick={() =>
               setSelectedIds(
                 new Set(filteredItems.filter((i) => i.latest_success_run).map((i) => i.strategy.id))
@@ -430,141 +439,236 @@ export function CompareView({
           </button>
           <button
             type="button"
-            className="tv-toggle"
+            className="btn-ghost"
+            style={{ padding: "4px 8px", fontSize: 11.5 }}
             onClick={() =>
               setSelectedIds(
                 new Set(
                   filteredItems
-                    .filter(
-                      (i) => (i.latest_success_run?.metrics?.total_return_pct ?? -Infinity) > 0
-                    )
+                    .filter((i) => (i.latest_success_run?.metrics?.total_return_pct ?? -Infinity) > 0)
                     .map((i) => i.strategy.id)
                 )
               )
             }
           >
-            仅选正收益
+            仅正收益
           </button>
           <button
             type="button"
-            className="tv-toggle"
+            className="btn-ghost"
+            style={{ padding: "4px 8px", fontSize: 11.5 }}
             onClick={() => setSelectedIds(new Set())}
           >
             清空
           </button>
         </div>
-      </section>
+      </div>
 
-      {/* Interactive TradingView Overlay Chart Card */}
-      <section className="cmp-chart-card">
-        <div className="cmp-chart-head">
-          <div className="cmp-legend-chips">
-            {filteredItems.map((it) => {
-              const id = it.strategy.id;
-              const checked = selectedIds.has(id);
-              const hasRun = !!it.latest_success_run;
-              const color = colorMap.get(id) || "#10b981";
-              const ret = it.latest_success_run?.metrics?.total_return_pct;
-              return (
-                <button
-                  key={id}
-                  type="button"
-                  disabled={!hasRun}
-                  className={`cmp-series-chip ${checked && hasRun ? "active" : ""}`}
-                  onClick={() => toggleStrategy(id)}
-                  style={
-                    checked && hasRun
-                      ? { borderColor: color, background: `${color}18` }
-                      : undefined
-                  }
-                >
-                  <span
-                    className="cmp-dot"
-                    style={{ background: checked && hasRun ? color : "#475569" }}
-                  />
-                  <span>{it.strategy.name}</span>
-                  {ret !== undefined && (
-                    <span
-                      className={`mono ${ret >= 0 ? "text-emerald" : "text-crimson"}`}
-                      style={{ fontSize: 11, fontWeight: 600 }}
-                    >
-                      {ret >= 0 ? "+" : ""}
-                      {ret.toFixed(1)}%
-                    </span>
-                  )}
+      {/* Above-the-Fold 2-Column Split: Left = Overlay Equity Chart, Right = Prop Dual-Barrier Monte Carlo */}
+      <div className="prop-split-hero">
+        {/* Left: Interactive TradingView Overlay Chart */}
+        <section className="prop-surface">
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 8, flexWrap: "wrap" }}>
+            <div className="cmp-legend-chips">
+              {filteredItems.map((it) => {
+                const id = it.strategy.id;
+                const checked = selectedIds.has(id);
+                const hasRun = !!it.latest_success_run;
+                const color = colorMap.get(id) || "#2DD4BF";
+                const ret = it.latest_success_run?.metrics?.total_return_pct;
+                return (
+                  <button
+                    key={id}
+                    type="button"
+                    disabled={!hasRun}
+                    className={`cmp-series-chip ${checked && hasRun ? "active" : ""}`}
+                    onClick={() => toggleStrategy(id)}
+                    style={
+                      checked && hasRun
+                        ? { borderColor: `${color}80`, background: `${color}14` }
+                        : undefined
+                    }
+                  >
+                    <span className="cmp-dot" style={{ background: checked && hasRun ? color : "#475569" }} />
+                    <span>{it.strategy.name.replace(/^Matteo\s+/i, "")}</span>
+                    {ret !== undefined && (
+                      <span className={`mono ${ret >= 0 ? "text-emerald" : "text-crimson"}`} style={{ fontSize: 11.5, fontWeight: 500 }}>
+                        {ret >= 0 ? "+" : ""}{ret.toFixed(1)}%
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="tv-controls" style={{ flexShrink: 0 }}>
+              <div className="tv-unit-seg">
+                <button type="button" className={chartMode === "return" ? "active" : ""} onClick={() => setChartMode("return")}>
+                  累计收益 %
                 </button>
-              );
-            })}
-          </div>
-
-          <div className="tv-controls">
-            <div className="tv-unit-seg">
+                <button type="button" className={chartMode === "drawdown" ? "active" : ""} onClick={() => setChartMode("drawdown")}>
+                  水下回撤 %
+                </button>
+              </div>
               <button
                 type="button"
-                className={chartMode === "return" ? "active" : ""}
-                onClick={() => setChartMode("return")}
+                className="tv-toggle"
+                title="双击图表或点击重置全览"
+                onClick={() => chartRef.current?.timeScale().fitContent()}
+                style={{ display: "inline-flex", alignItems: "center", gap: 4 }}
               >
-                累计收益 %
-              </button>
-              <button
-                type="button"
-                className={chartMode === "drawdown" ? "active" : ""}
-                onClick={() => setChartMode("drawdown")}
-              >
-                水下回撤 %
+                <RotateCcw size={11} /> 全览
               </button>
             </div>
-            <button
-              type="button"
-              className="tv-toggle"
-              onClick={() => chartRef.current?.timeScale().fitContent()}
-              style={{ display: "inline-flex", alignItems: "center", gap: 4 }}
-            >
-              <RotateCcw size={11} /> 全览
-            </button>
           </div>
-        </div>
 
-        {/* Live Crosshair Readout Strip */}
-        <div className="cmp-hud mono">
-          {hoverInfo ? (
-            <>
+          {hoverInfo && (
+            <div className="cmp-hud mono">
               <span className="text-muted">{hoverInfo.timeLabel}</span>
               {hoverInfo.values.map((v) => (
                 <span key={v.id} className="cmp-hud-item">
                   <i className="cmp-dot" style={{ background: v.color }} />
-                  <span>{v.name}</span>
+                  <span>{v.name.replace(/^Matteo\s+/i, "")}</span>
                   <strong style={{ color: v.color }}>
-                    {v.val > 0 ? "+" : ""}
-                    {v.val.toFixed(2)}%
+                    {v.val > 0 ? "+" : ""}{v.val.toFixed(2)}%
                   </strong>
                 </span>
               ))}
-            </>
-          ) : (
-            <span className="text-muted">
-              悬停图表查看各策略同期精确数值 · 滚轮缩放 · 拖拽平移 · 双击重置全览
-            </span>
+            </div>
           )}
-        </div>
 
-        {activeItems.length === 0 ? (
-          <div className="chart-empty" style={{ margin: "12px 0" }}>
-            请勾选至少一个已完成回测的策略以展示叠加对比曲线
+          {activeItems.length === 0 ? (
+            <div className="chart-empty" style={{ margin: "12px 0" }}>
+              请勾选至少一个已完成回测的策略以展示叠加对比曲线
+            </div>
+          ) : (
+            <div
+              ref={hostRef}
+              className="tv-canvas-wrap"
+              onDoubleClick={() => chartRef.current?.timeScale().fitContent()}
+            />
+          )}
+        </section>
+
+        {/* Right: First-Hitting-Time Prop Firm Dual-Barrier Monte Carlo (Always Above the Fold!) */}
+        <section className="prop-surface">
+          <div>
+            <div className="mono text-muted" style={{ fontSize: 11, letterSpacing: "0.05em" }}>
+              FIRST-HITTING-TIME · DUAL-BARRIER MONTE CARLO
+            </div>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: 2 }}>
+              <h3 style={{ margin: 0, fontSize: 14.5, fontWeight: 600 }}>
+                Prop 考核双屏障仿真（{activeItems.length} 策略联合）
+              </h3>
+            </div>
           </div>
-        ) : (
-          <div
-            ref={hostRef}
-            className="tv-canvas-wrap"
-            onDoubleClick={() => chartRef.current?.timeScale().fitContent()}
-          />
-        )}
-      </section>
+
+          <div className="prop-mc-inputs mono">
+            <label className="prop-mc-field">
+              <span>账户规模 ($)</span>
+              <input type="number" className="ef-input" style={{ padding: "5px 7px", fontSize: 12 }} value={propAccount} onChange={(e) => setPropAccount(Number(e.target.value) || 50000)} />
+            </label>
+            <label className="prop-mc-field">
+              <span>盈利目标 ($)</span>
+              <input type="number" className="ef-input" style={{ padding: "5px 7px", fontSize: 12 }} value={propTarget} onChange={(e) => setPropTarget(Number(e.target.value) || 3000)} />
+            </label>
+            <label className="prop-mc-field">
+              <span>最大回撤 ($)</span>
+              <input type="number" className="ef-input" style={{ padding: "5px 7px", fontSize: 12 }} value={propMaxDd} onChange={(e) => setPropMaxDd(Number(e.target.value) || 2000)} />
+            </label>
+            <label className="prop-mc-field">
+              <span>回撤规则</span>
+              <select className="ef-input" style={{ padding: "5px 7px", fontSize: 12 }} value={propDdType} onChange={(e) => setPropDdType(e.target.value as "trailing" | "static")}>
+                <option value="trailing">追踪 (Trailing)</option>
+                <option value="static">静态 (Static)</option>
+              </select>
+            </label>
+            <label className="prop-mc-field">
+              <span>考核天数</span>
+              <input type="number" className="ef-input" style={{ padding: "5px 7px", fontSize: 12 }} value={propMaxDays} onChange={(e) => setPropMaxDays(Number(e.target.value) || 20)} />
+            </label>
+            <label className="prop-mc-field">
+              <span>统一仓位倍</span>
+              <input type="number" step="0.1" className="ef-input" style={{ padding: "5px 7px", fontSize: 12 }} value={propScale} onChange={(e) => setPropScale(Number(e.target.value) || 1)} />
+            </label>
+          </div>
+
+          <button
+            type="button"
+            className="btn-primary"
+            style={{ width: "100%", justifyContent: "center", padding: "8px 12px", fontSize: 12.5 }}
+            disabled={propRunning || activeItems.length === 0}
+            onClick={() => void handleRunPropSim()}
+          >
+            {propRunning ? "正在运行 10,000 次蒙特卡洛路径..." : `运行 10,000 次双屏障仿真 (${activeItems.length} 策略)`}
+          </button>
+
+          {propError && <div className="error-banner mono">{propError}</div>}
+
+          {propResult ? (
+            <div className="mono" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+              <div className="prop-mc-grid">
+                <div className="prop-mc-tile">
+                  <div className="text-muted" style={{ fontSize: 11 }}>单次通关率</div>
+                  <strong style={{ fontSize: 20, color: propResult.single_pass_rate_pct >= 45 ? "var(--emerald)" : "var(--amber)" }}>
+                    {propResult.single_pass_rate_pct.toFixed(1)}%
+                  </strong>
+                  <div className="text-muted" style={{ fontSize: 11 }}>
+                    2次 {propResult.pass_within_2_pct.toFixed(0)}% · 4次 {propResult.pass_within_4_pct.toFixed(1)}%
+                  </div>
+                </div>
+                <div className="prop-mc-tile">
+                  <div className="text-muted" style={{ fontSize: 11 }}>爆仓率 / 通关天数</div>
+                  <strong style={{ fontSize: 18, color: "var(--crimson)" }}>
+                    {propResult.bust_rate_pct.toFixed(1)}%
+                  </strong>
+                  <div className="text-muted" style={{ fontSize: 11 }}>
+                    均 {propResult.avg_days_to_pass} 天过关 · 超时 {propResult.timeout_rate_pct.toFixed(1)}%
+                  </div>
+                </div>
+                <div className="prop-mc-tile">
+                  <div className="text-muted" style={{ fontSize: 11 }}>MC 停机红线 (P75 / P95)</div>
+                  <strong style={{ fontSize: 14, color: "var(--amber)" }}>
+                    ${propResult.mc_drawdown_p75.toLocaleString()}
+                  </strong>
+                  <div className="text-muted" style={{ fontSize: 11 }}>
+                    P95: ${propResult.mc_drawdown_p95.toLocaleString()}
+                  </div>
+                </div>
+                <div className="prop-mc-tile">
+                  <div className="text-muted" style={{ fontSize: 11 }}>联合最差单日</div>
+                  <strong style={{ fontSize: 14, color: "var(--crimson)" }}>
+                    ${propResult.worst_joint_day.pnl.toLocaleString()}
+                  </strong>
+                  <div className="text-muted" style={{ fontSize: 11 }}>
+                    {propResult.worst_joint_day.date} · 均日 ${propResult.portfolio_daily_mean}
+                  </div>
+                </div>
+              </div>
+
+              {propResult.strategies.length > 1 && (
+                <div className="text-muted" style={{ fontSize: 11, lineHeight: 1.5, background: "var(--bg-elevated)", padding: "8px 10px", borderRadius: 7 }}>
+                  <div>跨策略日收益相关性矩阵（{propResult.hist_days} 交易日）：</div>
+                  {propResult.correlation_matrix.map((row, i) => (
+                    <div key={i}>
+                      [{i + 1}] {propResult.strategies[i].slice(0, 18)}: ({row.map((v) => v.toFixed(2)).join(", ")})
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          ) : (
+            <div className="text-muted mono" style={{ fontSize: 11.5, padding: "14px 10px", background: "var(--bg-elevated)", borderRadius: 8, lineHeight: 1.6 }}>
+              勾选左侧任意 1~N 个策略（推荐 <strong style={{ color: "var(--text-primary)" }}>#01F + #03 + #04B</strong>），点击上方按钮即可在真实同步日收益上运行 10,000 次追踪回撤双屏障仿真。
+            </div>
+          )}
+        </section>
+      </div>
 
       {/* Sortable Institutional Leaderboard Matrix */}
-      <section className="cmp-table-card">
+      <section className="desk-table-wrap">
         <div className="data-table-wrap">
-          <table className="data-table cmp-table">
+          <table className="desk-table">
             <thead>
               <tr>
                 <th style={{ width: 42 }}>对比</th>
@@ -626,55 +730,55 @@ export function CompareView({
                     style={{ cursor: latest_success_run ? "pointer" : "default" }}
                   >
                     <td>
-                      <span
-                        className={`cmp-checkbox ${checked ? "checked" : ""}`}
-                        style={checked ? { background: color, borderColor: color } : undefined}
+                      <button
+                        type="button"
+                        className={`patch-sw ${checked ? "on" : ""}`}
+                        style={checked ? { borderColor: `${color}99` } : undefined}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          if (latest_success_run) toggleStrategy(strategy.id);
+                        }}
+                        aria-label={`选择 ${strategy.name}`}
                       >
-                        {checked && <Check size={11} color="#04150e" strokeWidth={3} />}
-                      </span>
+                        <span
+                          className="patch-knob"
+                          style={
+                            checked
+                              ? { background: color, boxShadow: `0 0 8px ${color}aa` }
+                              : undefined
+                          }
+                        />
+                      </button>
                     </td>
                     <td>
                       <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                        <span className="cmp-dot" style={{ background: color }} />
-                        <span style={{ fontWeight: 600, color: "var(--text-primary)" }}>
+                        <span style={{ fontWeight: 500, color: "var(--text-primary)" }}>
                           {strategy.name}
                         </span>
                         {latest_success_run && (
-                          <span className={`oos-mode-pill ${splitMode} mono`}>
+                          <span className="desk-pill mono">
                             v{latest_success_run.version} · {splitMode.toUpperCase()}
                           </span>
                         )}
                       </div>
                     </td>
-                    <td>
-                      <span
-                        className={`badge ${
-                          strategy.market_type === "futures" ? "badge-futures" : "badge-crypto"
-                        } mono`}
-                      >
-                        {strategy.symbol}
-                      </span>{" "}
-                      <span className="mono text-muted">{strategy.timeframe}</span>
+                    <td className="mono text-muted">
+                      <span style={{ color: "var(--text-secondary)" }}>{strategy.symbol}</span>{" "}
+                      <span>{strategy.timeframe}</span>
                     </td>
                     <td
                       className={`mono ${
                         ret === undefined ? "text-muted" : ret >= 0 ? "text-emerald" : "text-crimson"
                       }`}
-                      style={{ fontWeight: 700 }}
+                      style={{ fontWeight: isBestRet ? 600 : 500 }}
                     >
-                      <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
-                        {ret === undefined ? "—" : `${ret >= 0 ? "+" : ""}${ret.toFixed(2)}%`}
-                        {isBestRet && <Trophy size={11} className="text-amber" />}
-                      </span>
+                      {ret === undefined ? "—" : `${ret >= 0 ? "+" : ""}${ret.toFixed(2)}%`}
                     </td>
                     <td className="mono">
                       {m?.cagr_pct === undefined ? "—" : `${m.cagr_pct >= 0 ? "+" : ""}${m.cagr_pct.toFixed(1)}%`}
                     </td>
-                    <td className="mono" style={{ fontWeight: isBestSharpe ? 700 : 500 }}>
-                      <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
-                        {m?.sharpe_ratio === undefined ? "—" : m.sharpe_ratio.toFixed(2)}
-                        {isBestSharpe && <Trophy size={11} className="text-amber" />}
-                      </span>
+                    <td className="mono" style={{ fontWeight: isBestSharpe ? 600 : 400 }}>
+                      {m?.sharpe_ratio === undefined ? "—" : m.sharpe_ratio.toFixed(2)}
                     </td>
                     <td className="mono text-crimson">
                       {m?.max_drawdown_pct === undefined ? "—" : `${m.max_drawdown_pct.toFixed(2)}%`}
