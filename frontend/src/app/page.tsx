@@ -1,19 +1,20 @@
 "use client";
 
 import React, { useCallback, useEffect, useState } from "react";
+import "@/redesign/obsidian-precision.css";
 import {
-  ArrowLeft,
+  Activity,
   BarChart3,
   Bot,
-  Cpu,
+  Code2,
   Database,
   LayoutGrid,
-  PanelRightClose,
-  PanelRightOpen,
+  Menu,
   PlayCircle,
   Plus,
   SlidersHorizontal,
   Terminal,
+  X,
 } from "lucide-react";
 import {
   api,
@@ -32,7 +33,6 @@ import { AgentChat } from "@/components/AgentChat";
 import { BacktestPanel } from "@/components/BacktestPanel";
 import { CompareView } from "@/components/CompareView";
 import { EpisodeReplayView } from "@/components/EpisodeReplayView";
-import { EdgeFinderLogo } from "@/components/EdgeFinderLogo";
 import { NewStrategyModal } from "@/components/NewStrategyModal";
 import { SettingsModal } from "@/components/SettingsModal";
 import { McpModal } from "@/components/McpModal";
@@ -41,8 +41,8 @@ export default function HomePage() {
   const [strategies, setStrategies] = useState<Strategy[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [viewMode, setViewMode] = useState<"hub" | "detail" | "compare" | "data" | "episodes">("hub");
-  const [copilotOpen, setCopilotOpen] = useState(false);
-  const [copilotWidth, setCopilotWidth] = useState<number>(380);
+  const [copilotOpen, setCopilotOpen] = useState(true);
+  const [copilotWidth, setCopilotWidth] = useState<number>(360);
   const [resizingCopilot, setResizingCopilot] = useState(false);
 
   const [activeStrategy, setActiveStrategy] = useState<Strategy | null>(null);
@@ -65,6 +65,7 @@ export default function HomePage() {
   const [memoryRefreshKey, setMemoryRefreshKey] = useState(0);
   const [showNewModal, setShowNewModal] = useState(false);
   const [showMcpModal, setShowMcpModal] = useState(false);
+  const [mobileDockOpen, setMobileDockOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<"llm" | "data" | null>(null);
   const [bootError, setBootError] = useState<string | null>(null);
 
@@ -175,6 +176,7 @@ export default function HomePage() {
   const handleSelectStrategy = (id: string) => {
     setSelectedId(id);
     setViewMode("detail");
+    setCopilotOpen(true);
     loadStrategyDetail(id);
   };
 
@@ -260,170 +262,229 @@ export default function HomePage() {
   };
 
   const selectedRun = runs.find((r) => r.id === selectedRunId) || runs[0] || null;
+  const pinnedStrategies = strategies.slice(0, 3);
 
-  const topbarTitle =
-    viewMode === "hub"
-      ? "量化策略研发库"
-      : viewMode === "compare"
-        ? "Prop 双屏障评估与多策略组合对比"
-        : viewMode === "episodes"
-          ? "AI 逐棒 Reflexion 回测"
-          : viewMode === "data"
-            ? "MBO / 多周期本地数据中心"
-            : activeStrategy?.name || "策略工作台";
+  const handleOpenStudio = () => {
+    setMobileDockOpen(false);
+    setCopilotOpen(true);
+    if (activeStrategy) {
+      setViewMode("detail");
+      return;
+    }
+    if (strategies.length > 0) {
+      handleSelectStrategy(strategies[0].id);
+    } else {
+      setViewMode("hub");
+    }
+  };
 
   return (
-    <div className="desk-shell">
-      {/* 56px Vernier Studio Slim Instrument Rail */}
-      <aside className="desk-rail" aria-label="工作区导航">
-        <div className="desk-nav-group">
-          <button
-            type="button"
-            className="desk-brand-icon"
-            onClick={handleOpenHub}
-            title="EdgeFinder — 量化研究与订单流工作台"
-            aria-label="EdgeFinder 首页"
-            style={{ background: "transparent", border: "none", padding: 0, boxShadow: "none" }}
-          >
-            <EdgeFinderLogo size={34} />
-          </button>
+    <div className="op-root">
+      {mobileDockOpen && (
+        <div
+          className="op-mobile-backdrop"
+          aria-hidden="true"
+          onClick={() => setMobileDockOpen(false)}
+        />
+      )}
 
-          <button
-            type="button"
-            className={`desk-nav-item ${viewMode === "hub" || viewMode === "detail" ? "active" : ""}`}
-            onClick={handleOpenHub}
-            title={`策略库 (${strategies.length})`}
-            aria-label="策略库"
-          >
-            <LayoutGrid size={17} />
-            {strategies.length > 0 && <span className="desk-nav-pip mono">{strategies.length}</span>}
-          </button>
+      {/* 220px Floating Vertical Spatial Dock (Obsidian Precision Stitch Final) */}
+      <aside className={`op-dock ${mobileDockOpen ? "mobile-open" : ""}`} aria-label="工作区导航">
+        <div>
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+            <button
+              type="button"
+              className="op-brand-row"
+              style={{ flex: 1, background: "transparent", border: "none", cursor: "pointer" }}
+              onClick={() => {
+                setMobileDockOpen(false);
+                handleOpenHub();
+              }}
+              title="EdgeFinder — 量化研究与订单流工作台"
+            >
+              <span className="op-brand-left">
+                <span className="op-brand-mark" aria-hidden="true">
+                  <Activity size={11} strokeWidth={2} />
+                </span>
+                <span>EdgeFinder</span>
+              </span>
+              <span className="op-live-dot" aria-label="PIT 就绪" />
+            </button>
+            <button
+              type="button"
+              className="op-icon-btn op-mobile-toggle"
+              onClick={() => setMobileDockOpen(false)}
+              aria-label="关闭导航"
+              style={{ marginBottom: 8 }}
+            >
+              <X size={14} />
+            </button>
+          </div>
 
-          <button
-            type="button"
-            className={`desk-nav-item ${viewMode === "compare" ? "active" : ""}`}
-            onClick={handleOpenCompare}
-            title="Prop 双屏障考核 & 多策略对比"
-            aria-label="Prop 考核与对比"
-          >
-            <BarChart3 size={17} />
-          </button>
+          <nav className="op-nav-groups" aria-label="主工作区">
+            <div className="op-nav-group">
+              <div className="op-dock-section-head op-mono">
+                <span>策略研发</span>
+              </div>
+              <div className="op-nav-list">
+                <button
+                  type="button"
+                  className={`op-nav-item ${viewMode === "hub" ? "active" : ""}`}
+                  onClick={() => {
+                    setMobileDockOpen(false);
+                    handleOpenHub();
+                  }}
+                >
+                  <LayoutGrid size={14} strokeWidth={1.5} />
+                  <span>策略总览</span>
+                </button>
+                <button
+                  type="button"
+                  className={`op-nav-item ${viewMode === "detail" ? "active" : ""}`}
+                  onClick={handleOpenStudio}
+                >
+                  <Code2 size={14} strokeWidth={1.5} />
+                  <span>策略工作台</span>
+                </button>
+              </div>
+            </div>
 
-          <button
-            type="button"
-            className={`desk-nav-item ${viewMode === "episodes" ? "active" : ""}`}
-            onClick={() => setViewMode("episodes")}
-            title="AI 逐棒自进化回测"
-            aria-label="AI 逐棒回测"
-          >
-            <PlayCircle size={17} />
-          </button>
+            <div className="op-nav-group">
+              <div className="op-dock-section-head op-mono">
+                <span>组合与演练</span>
+              </div>
+              <div className="op-nav-list">
+                <button
+                  type="button"
+                  className={`op-nav-item ${viewMode === "compare" ? "active" : ""}`}
+                  onClick={() => {
+                    setMobileDockOpen(false);
+                    handleOpenCompare();
+                  }}
+                >
+                  <BarChart3 size={14} strokeWidth={1.5} />
+                  <span>Prop 组合实验室</span>
+                </button>
+                <button
+                  type="button"
+                  className={`op-nav-item ${viewMode === "episodes" ? "active" : ""}`}
+                  onClick={() => {
+                    setMobileDockOpen(false);
+                    setViewMode("episodes");
+                  }}
+                >
+                  <PlayCircle size={14} strokeWidth={1.5} />
+                  <span>AI 逐棒回放</span>
+                </button>
+              </div>
+            </div>
 
-          <button
-            type="button"
-            className={`desk-nav-item ${viewMode === "data" ? "active" : ""}`}
-            onClick={() => {
-              setViewMode("data");
-              loadMeta();
-            }}
-            title={`MBO 数据中心 (${datasets.length})`}
-            aria-label="数据中心"
-          >
-            <Database size={17} />
-          </button>
+            <div className="op-nav-group">
+              <div className="op-dock-section-head op-mono">
+                <span>数据基建</span>
+              </div>
+              <div className="op-nav-list">
+                <button
+                  type="button"
+                  className={`op-nav-item ${viewMode === "data" ? "active" : ""}`}
+                  onClick={() => {
+                    setMobileDockOpen(false);
+                    setViewMode("data");
+                    loadMeta();
+                  }}
+                >
+                  <Database size={14} strokeWidth={1.5} />
+                  <span>数据中心</span>
+                </button>
+              </div>
+            </div>
+          </nav>
+
+          {pinnedStrategies.length > 0 && (
+            <div>
+              <div className="op-dock-section-head op-mono">
+                <span>常用策略</span>
+                <span>{pinnedStrategies.length}</span>
+              </div>
+              <div className="op-pinned-list">
+                {pinnedStrategies.map((strat) => {
+                  const isSelected = viewMode === "detail" && activeStrategy?.id === strat.id;
+                  const stage = (strat.latest_run?.metrics?.split_mode || "is").toLowerCase();
+                  return (
+                    <button
+                      key={strat.id}
+                      type="button"
+                      className={`op-pinned-item ${isSelected ? "active" : ""}`}
+                      onClick={() => {
+                        setMobileDockOpen(false);
+                        handleSelectStrategy(strat.id);
+                      }}
+                      title={strat.name}
+                    >
+                      <span
+                        className="op-mono"
+                        style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
+                      >
+                        {strat.symbol} {strat.timeframe} · {strat.name}
+                      </span>
+                      <span className={`op-pinned-dot ${stage}`} title={`验证阶段: ${stage.toUpperCase()}`} />
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
         </div>
 
-        {/* Bottom System Icons: LLM Model & MCP */}
-        <div className="desk-rail-footer">
+        <div className="op-dock-footer">
+          <div className="op-status-pill op-mono">
+            <span className="op-live-dot" />
+            <span>{datasets.length > 0 ? `${datasets.length} 数据集 · PIT` : "PIT 就绪"}</span>
+          </div>
+
+          <div className="op-dock-utility-row">
+            <button
+              type="button"
+              className="op-utility-btn"
+              onClick={() => setSettingsTab("llm")}
+              title={`AI 模型配置: ${llmSettings?.has_api_key ? llmSettings.model : "演示模式"}`}
+              style={{ cursor: "pointer" }}
+            >
+              <SlidersHorizontal size={13} strokeWidth={1.5} />
+              <span>模型设置</span>
+            </button>
+            <button
+              type="button"
+              className="op-utility-btn"
+              onClick={() => setShowMcpModal(true)}
+              title={`MCP Server (${mcpInfo?.available ? `${mcpInfo.tool_count} 工具` : "未启用"})`}
+              style={{ cursor: "pointer" }}
+            >
+              <Terminal size={13} strokeWidth={1.5} />
+              <span>MCP</span>
+            </button>
+          </div>
+
           <button
+            id="new-strategy-btn"
             type="button"
-            className="desk-nav-item"
-            onClick={() => setSettingsTab("llm")}
-            title={`AI 模型配置: ${llmSettings?.has_api_key ? llmSettings.model : "演示模式"}`}
-            aria-label="AI 模型配置"
+            className="op-btn-primary"
+            onClick={() => setShowNewModal(true)}
           >
-            <SlidersHorizontal size={16} />
-          </button>
-          <button
-            type="button"
-            className="desk-nav-item"
-            onClick={() => setShowMcpModal(true)}
-            title={`MCP Server (${mcpInfo?.available ? `${mcpInfo.tool_count} 工具` : "未启用"})`}
-            aria-label="MCP Server"
-          >
-            <Terminal size={16} />
+            <Plus size={14} strokeWidth={2} />
+            <span>新建策略</span>
           </button>
         </div>
       </aside>
 
-      {/* Right Main Area: 48px Vernier Calibration Topbar + Active Workspace */}
-      <div className="desk-content">
-        <header className="desk-topbar">
-          <div className="desk-topbar-left">
-            {viewMode === "detail" && (
-              <button
-                type="button"
-                className="btn-ghost"
-                style={{ padding: "4px 8px", fontSize: 12 }}
-                onClick={handleOpenHub}
-              >
-                <ArrowLeft size={14} /> 策略库
-              </button>
-            )}
-            <span className="desk-topbar-title" style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
-              <span style={{ fontWeight: 600, letterSpacing: "-0.02em", color: "#F3F4F6" }}>EdgeFinder</span>
-              <span style={{ color: "var(--border-strong)", fontWeight: 300 }}>/</span>
-              <span style={{ color: "var(--text-secondary)", fontWeight: 400 }}>{topbarTitle}</span>
-            </span>
-            {viewMode === "detail" && activeStrategy && (
-              <span className="desk-topbar-meta mono">
-                <span className="desk-pill">{activeStrategy.symbol}</span>
-                <span className="desk-pill">{activeStrategy.timeframe}</span>
-              </span>
-            )}
-            {runningManual && backtestProgress && (
-              <span className="desk-pill emerald mono">
-                回测中 {backtestProgress.percent}% · {backtestProgress.stage}
-              </span>
-            )}
-          </div>
-
-          <div className="desk-topbar-right">
-            <span className="vernier-led mono">
-              <span className="vernier-led-dot" />
-              {datasets.length > 0 ? `${datasets.length} 数据集 · PIT 就绪` : "PIT 就绪"}
-            </span>
-            {viewMode === "detail" && (
-              <button
-                type="button"
-                className="btn-secondary"
-                style={{ padding: "5px 10px", fontSize: 12 }}
-                onClick={() => setCopilotOpen((v) => !v)}
-              >
-                {copilotOpen ? <PanelRightClose size={14} /> : <PanelRightOpen size={14} />}
-                {copilotOpen ? "收起副驾驶" : "AI 副驾驶"}
-              </button>
-            )}
-            <button
-              id="new-strategy-btn"
-              type="button"
-              className="btn-primary"
-              style={{ padding: "6px 13px", fontSize: 12.5 }}
-              onClick={() => setShowNewModal(true)}
-            >
-              <Plus size={14} /> 新建策略
-            </button>
-          </div>
-        </header>
-
-        {/* Main Content Area */}
-        <main className="desk-main">
+      {/* Right Floating Main Viewport Frame (#0E0F11) */}
+      <main className="op-viewport">
         {bootError ? (
           <div className="empty-state" style={{ height: "100%" }}>
             <div className="error-banner" style={{ maxWidth: 480 }}>
               无法连接后端服务：{bootError}
             </div>
-            <button type="button" className="btn-secondary" onClick={() => loadMeta()}>
+            <button type="button" className="op-btn-secondary" onClick={() => loadMeta()}>
               重试连接
             </button>
           </div>
@@ -436,101 +497,108 @@ export default function HomePage() {
             onOpenCompare={handleOpenCompare}
           />
         ) : viewMode === "data" ? (
-          <DataCenterView
-            datasets={datasets}
-            knownInstruments={knownInstruments}
-            onDataChanged={async () => {
-              await loadMeta();
-            }}
-          />
-        ) : viewMode === "compare" ? (
-          <CompareView
-            items={compareItems}
-            onSelectStrategy={handleSelectStrategy}
-          />
-        ) : viewMode === "episodes" ? (
-          <EpisodeReplayView llmSettings={llmSettings} />
-        ) : activeStrategy ? (
-          <div
-            className={`detail-studio ${copilotOpen ? "with-copilot" : ""}`}
-            style={
-              copilotOpen
-                ? { gridTemplateColumns: `1fr ${copilotWidth}px` }
-                : undefined
-            }
-          >
-            <div className="detail-studio-main">
-              <BacktestPanel
-                strategy={activeStrategy}
-                strategies={strategies}
-                runs={runs}
-                selectedRun={selectedRun}
-                runningManual={runningManual}
-                backtestProgress={backtestProgress}
-                isRatio={isRatio}
-                copilotOpen={copilotOpen}
-                onBackToHub={handleOpenHub}
-                onSelectStrategy={handleSelectStrategy}
-                onDeleteStrategy={handleDeleteStrategy}
-                onToggleCopilot={() => setCopilotOpen((v) => !v)}
-                onChangeIsRatio={setIsRatio}
-                onSelectRun={(id) => setSelectedRunId(id)}
-                onRunManualCode={(code, mode, ratio) => handleRunManual(code, mode, ratio)}
-                onSendDiagnosticsToAI={(prompt) => {
-                  setCopilotOpen(true);
-                  handleSendChat(prompt, true);
-                }}
-                onExtractExperienceCard={async () => {
-                  if (!activeStrategy) return;
-                  try {
-                    const card = await api.extractExperienceCard(activeStrategy.id);
-                    setMemoryRefreshKey((k) => k + 1);
-                    alert(`已沉淀经验卡：${card.title}\n\n教训/结论：${card.lesson}`);
-                  } catch (err) {
-                    alert(err instanceof Error ? err.message : "沉淀经验卡失败");
-                  }
-                }}
-              />
-            </div>
-
-            {copilotOpen && (
-              <aside className="detail-copilot-col">
-                <div
-                  className={`copilot-resizer ${resizingCopilot ? "active" : ""}`}
-                  onMouseDown={startResizeCopilot}
-                  onDoubleClick={() => {
-                    setCopilotWidth(380);
-                    try {
-                      localStorage.setItem("edgefinder_copilot_width", "380");
-                    } catch {
-                      // ignore
-                    }
-                  }}
-                  title="左右拖拽调整 AI 副驾驶宽度（双击恢复默认）"
-                />
-                <AgentChat
-                  strategy={activeStrategy}
-                  messages={messages}
-                  runs={runs}
-                  selectedRunId={selectedRun?.id || null}
-                  sending={sendingChat}
-                  isRatio={isRatio}
-                  memoryRefreshKey={memoryRefreshKey}
-                  onSend={handleSendChat}
-                  onSelectRun={(id) => setSelectedRunId(id)}
-                  onCloseCopilot={() => setCopilotOpen(false)}
-                />
-              </aside>
-            )}
+          <div className="op-scroll">
+            <DataCenterView
+              datasets={datasets}
+              knownInstruments={knownInstruments}
+              onDataChanged={async () => {
+                await loadMeta();
+              }}
+            />
           </div>
+        ) : viewMode === "compare" ? (
+          <div className="op-scroll">
+            <CompareView
+              items={compareItems}
+              onSelectStrategy={handleSelectStrategy}
+            />
+          </div>
+        ) : viewMode === "episodes" ? (
+          <div className="op-scroll">
+            <EpisodeReplayView llmSettings={llmSettings} />
+          </div>
+        ) : activeStrategy ? (
+          <BacktestPanel
+            strategy={activeStrategy}
+            strategies={strategies}
+            runs={runs}
+            selectedRun={selectedRun}
+            runningManual={runningManual}
+            backtestProgress={backtestProgress}
+            isRatio={isRatio}
+            copilotOpen={copilotOpen}
+            copilotWidth={copilotWidth}
+            onBackToHub={handleOpenHub}
+            onSelectStrategy={handleSelectStrategy}
+            onDeleteStrategy={handleDeleteStrategy}
+            onToggleCopilot={() => setCopilotOpen((v) => !v)}
+            onChangeIsRatio={setIsRatio}
+            onSelectRun={(id) => setSelectedRunId(id)}
+            onRunManualCode={(code, mode, ratio) => handleRunManual(code, mode, ratio)}
+            onSendDiagnosticsToAI={(prompt) => {
+              setCopilotOpen(true);
+              handleSendChat(prompt, true);
+            }}
+            onExtractExperienceCard={async () => {
+              if (!activeStrategy) return;
+              try {
+                const card = await api.extractExperienceCard(activeStrategy.id);
+                setMemoryRefreshKey((k) => k + 1);
+                alert(`已沉淀经验卡：${card.title}\n\n教训/结论：${card.lesson}`);
+              } catch (err) {
+                alert(err instanceof Error ? err.message : "沉淀经验卡失败");
+              }
+            }}
+            copilotSlot={
+              copilotOpen ? (
+                <aside className="op-studio-rail">
+                  <div
+                    className={`copilot-resizer ${resizingCopilot ? "active" : ""}`}
+                    onMouseDown={startResizeCopilot}
+                    onDoubleClick={() => {
+                      setCopilotWidth(360);
+                      try {
+                        localStorage.setItem("edgefinder_copilot_width", "360");
+                      } catch {
+                        // ignore
+                      }
+                    }}
+                    title="左右拖拽调整 AI 副驾驶宽度（双击恢复默认）"
+                  />
+                  <AgentChat
+                    strategy={activeStrategy}
+                    messages={messages}
+                    runs={runs}
+                    selectedRunId={selectedRun?.id || null}
+                    sending={sendingChat}
+                    isRatio={isRatio}
+                    memoryRefreshKey={memoryRefreshKey}
+                    onSend={handleSendChat}
+                    onSelectRun={(id) => setSelectedRunId(id)}
+                    onCloseCopilot={() => setCopilotOpen(false)}
+                  />
+                </aside>
+              ) : null
+            }
+          />
         ) : (
           <div className="empty-state" style={{ height: "100%" }}>
             <Bot size={32} className="text-muted" />
             <div style={{ fontSize: 15, fontWeight: 600 }}>正在加载策略工作台...</div>
           </div>
         )}
-        </main>
-      </div>
+      </main>
+
+      {/* Mobile Dock Floating Toggle (visible only below 768px via CSS) */}
+      <button
+        type="button"
+        className="op-icon-btn op-mobile-toggle"
+        onClick={() => setMobileDockOpen(true)}
+        aria-label="打开导航"
+        style={{ position: "fixed", top: 14, left: 14, zIndex: 35, background: "var(--op-surface)" }}
+      >
+        <Menu size={15} />
+      </button>
 
       {showNewModal && (
         <NewStrategyModal

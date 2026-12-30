@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { Check, ChevronDown, RefreshCw, Search, Sparkles } from "lucide-react";
+import { Check, ChevronDown, Cpu, RefreshCw, Search } from "lucide-react";
 
 export function ModelPicker({
   value,
@@ -65,7 +65,7 @@ export function ModelPicker({
         aria-expanded={open}
       >
         <span className="model-picker-trigger-left">
-          <Sparkles size={14} className="text-emerald" style={{ flexShrink: 0 }} />
+          <Cpu size={14} className="text-muted" style={{ flexShrink: 0 }} />
           <span className="model-picker-label mono">{value || placeholder}</span>
         </span>
         <ChevronDown
@@ -129,7 +129,7 @@ export function ModelPicker({
                 }}
               >
                 <span className="model-picker-item-left">
-                  <Sparkles size={13} className="text-blue" />
+                  <Cpu size={13} className="text-muted" />
                   <span className="mono">使用自定义模型：{trimmedQuery}</span>
                 </span>
               </button>
@@ -150,7 +150,7 @@ export function ModelPicker({
                   }}
                 >
                   <span className="model-picker-item-left">
-                    <Sparkles
+                    <Cpu
                       size={13}
                       className={isSelected ? "text-emerald" : "text-muted"}
                       style={{ flexShrink: 0 }}

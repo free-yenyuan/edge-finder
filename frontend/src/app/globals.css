@@ -1,37 +1,38 @@
 :root {
-  --bg-canvas: #181a1d;
-  --bg-rail: #141619;
-  --bg-panel: #202327;
-  --bg-elevated: #262a30;
-  --bg-hover: #2c3138;
-  --bg-well: #0d0f12;
-  --bg-input: #121417;
-  --surface-1: #202327;
-  --surface-2: #262a30;
+  --bg-canvas: #08090a;
+  --bg-rail: #0e0f11;
+  --bg-panel: #0e0f11;
+  --bg-elevated: #131417;
+  --bg-hover: #181a1d;
+  --bg-well: #08090a;
+  --bg-input: #131417;
+  --surface-1: #0e0f11;
+  --surface-2: #131417;
 
-  --border-subtle: #292d34;
-  --border-strong: #353b44;
+  --border-subtle: rgba(255, 255, 255, 0.08);
+  --border-strong: rgba(255, 255, 255, 0.16);
 
-  --text-primary: #eceef0;
-  --text-secondary: #b0b8c2;
-  --text-muted: #939ca8;
+  --text-primary: #f7f7f8;
+  --text-secondary: #9ca3ad;
+  --text-muted: #5c6370;
 
-  --orange: #ff6b2c;
-  --orange-dim: rgba(255, 107, 44, 0.14);
-  --emerald: #2dd4bf;
-  --emerald-dim: rgba(45, 212, 191, 0.13);
-  --crimson: #fb7185;
-  --crimson-dim: rgba(251, 113, 133, 0.14);
-  --amber: #f59e0b;
-  --amber-dim: rgba(245, 158, 11, 0.14);
+  --orange: #34d399;
+  --orange-dim: rgba(52, 211, 153, 0.12);
+  --emerald: #34d399;
+  --emerald-dim: rgba(52, 211, 153, 0.12);
+  --crimson: #e15b64;
+  --crimson-dim: rgba(225, 91, 100, 0.12);
+  --amber: #e5a95c;
+  --amber-dim: rgba(229, 169, 92, 0.12);
   --blue: #60a5fa;
-  --blue-dim: rgba(96, 165, 250, 0.14);
+  --blue-dim: rgba(96, 165, 250, 0.12);
 
-  --font-serif: "Georgia", "Noto Serif SC", "Songti SC", serif;
-  --radius-sm: 4px;
-  --radius-md: 6px;
-  --radius-lg: 8px;
-  --surface-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  --font-serif: var(--font-sans), sans-serif;
+  --ease: cubic-bezier(0.4, 0, 0.2, 1);
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 10px;
+  --surface-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.04);
 }
 
 * {
@@ -45,15 +46,26 @@ body {
   height: 100%;
   background: var(--bg-canvas);
   color: var(--text-primary);
-  font-family: var(--font-sans), -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-family: var(--font-sans), "Noto Sans SC", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
   font-size: 14px;
-  line-height: 1.5;
+  line-height: 1.55;
+  line-break: strict;
   -webkit-font-smoothing: antialiased;
   overflow: hidden;
 }
 
+:where(button, input, select, textarea) {
+  font-family: inherit;
+}
+
+h1,
+h2,
+h3 {
+  text-wrap: balance;
+}
+
 .mono {
-  font-family: var(--font-mono), ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-family: var(--font-mono), "JetBrains Mono", "Noto Sans SC", "PingFang SC", "Microsoft YaHei UI", ui-monospace, SFMono-Regular, Menlo, monospace;
   font-variant-numeric: tabular-nums;
 }
 
@@ -257,7 +269,7 @@ body {
 }
 
 .hub-sum-label {
-  font-size: 10.5px;
+  font-size: 11.5px;
   color: var(--text-muted);
   text-transform: uppercase;
   letter-spacing: 0.06em;
@@ -306,7 +318,7 @@ body {
   background: var(--bg-panel);
   border: 1px solid var(--border-subtle);
   cursor: pointer;
-  transition: all 0.14s ease;
+  transition: color 150ms var(--ease), background-color 150ms var(--ease), border-color 150ms var(--ease), opacity 150ms var(--ease), transform 150ms var(--ease);
 }
 
 .hub-pill:hover {
@@ -584,7 +596,7 @@ body {
   gap: 7px;
   white-space: nowrap;
   flex-shrink: 0;
-  transition: all 0.14s ease;
+  transition: color 150ms var(--ease), background-color 150ms var(--ease), border-color 150ms var(--ease), opacity 150ms var(--ease), transform 150ms var(--ease);
 }
 
 .detail-pill:hover {
@@ -729,20 +741,20 @@ body {
   align-items: center;
   justify-content: center;
   gap: 7px;
-  background: var(--orange);
-  color: #101214;
+  background: var(--emerald);
+  color: #08090a;
   font-weight: 600;
-  font-size: 13px;
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  border-radius: var(--radius-sm);
+  font-size: 12.5px;
+  border: none;
+  border-radius: 6px;
   padding: 8px 14px;
   cursor: pointer;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22);
-  transition: filter 0.14s ease, transform 0.1s ease;
+  box-shadow: 0 0 0 1px rgba(52, 211, 153, 0.35), 0 0 20px rgba(52, 211, 153, 0.16);
+  transition: opacity 150ms var(--ease), transform 140ms var(--ease);
 }
 
 .btn-primary:hover:not(:disabled) {
-  filter: brightness(1.08);
+  opacity: 0.92;
 }
 
 .btn-primary:active:not(:disabled) {
@@ -1358,7 +1370,7 @@ body {
 
 .chart-axis-text {
   fill: #626e84;
-  font-size: 10.5px;
+  font-size: 11.5px;
   font-family: var(--font-mono), monospace;
 }
 
@@ -1436,7 +1448,7 @@ body {
 }
 
 .month-label {
-  font-size: 10.5px;
+  font-size: 11.5px;
   color: var(--text-secondary);
   display: block;
 }
@@ -1641,7 +1653,7 @@ body {
 
 .py-ac-badge {
   flex-shrink: 0;
-  font-size: 9.5px;
+  font-size: 11px;
   text-transform: uppercase;
   padding: 1px 5px;
   border-radius: 4px;
@@ -1662,7 +1674,7 @@ body {
 .py-ac-detail {
   margin-left: auto;
   color: #64748b;
-  font-size: 10.5px;
+  font-size: 11.5px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1752,7 +1764,7 @@ body {
 .py-editor-textarea {
   color: transparent;
   background: transparent;
-  caret-color: #ff6b2c;
+  caret-color: #34d399;
   resize: none;
 }
 
@@ -1769,7 +1781,7 @@ body {
 .py-tok-string { color: #86efac; }
 .py-tok-constant { color: #ff8a50; font-weight: 500; }
 .py-tok-decorator { color: #e5a95c; }
-.py-tok-comment { color: #64748b; font-style: italic; }
+.py-tok-comment { color: #64748b; }
 .py-tok-op { color: #94a3b8; }
 
 /* History Revision Cards (Grouped by Code Version) */
@@ -1785,23 +1797,22 @@ body {
   flex-direction: column;
   gap: 12px;
   padding: 14px 16px;
-  background: #171a20;
+  background: #131417;
   border: 1px solid rgba(255, 255, 255, 0.08);
-  border-radius: 10px;
+  border-radius: 8px;
   cursor: pointer;
-  transition: background 140ms ease, border-color 140ms ease, transform 120ms ease;
+  transition: background 150ms var(--ease), border-color 150ms var(--ease);
 }
 
 .history-card:hover {
-  background: #1c2028;
-  border-color: rgba(255, 255, 255, 0.22);
-  transform: translateY(-1px);
+  background: #181a1d;
+  border-color: rgba(255, 255, 255, 0.16);
 }
 
 .history-card.selected {
-  background: rgba(45, 212, 191, 0.05);
-  border-color: rgba(45, 212, 191, 0.42);
-  box-shadow: inset 3px 0 0 #2dd4bf;
+  background: rgba(52, 211, 153, 0.05);
+  border-color: rgba(52, 211, 153, 0.38);
+  box-shadow: inset 2px 0 0 #34d399;
 }
 
 .history-card-head {
@@ -1830,7 +1841,7 @@ body {
 .history-merge-pill {
   padding: 1px 7px;
   border-radius: 999px;
-  font-size: 10.5px;
+  font-size: 11.5px;
   color: #e5a95c;
   background: rgba(229, 169, 92, 0.12);
 }
@@ -1838,7 +1849,7 @@ body {
 .history-active-pill {
   padding: 1px 7px;
   border-radius: 999px;
-  font-size: 10.5px;
+  font-size: 11.5px;
   font-weight: 600;
   color: #2dd4bf;
   background: rgba(45, 212, 191, 0.14);
@@ -1867,7 +1878,7 @@ body {
 }
 
 .history-card:hover .history-open-cue {
-  color: #ff6b2c;
+  color: #34d399;
   transform: translateX(2px);
 }
 
@@ -1905,8 +1916,8 @@ body {
 }
 
 .history-stage-slot.is-ready:hover {
-  background: #171c24;
-  border-color: rgba(255, 107, 44, 0.45);
+  background: #181a1d;
+  border-color: rgba(52, 211, 153, 0.4);
 }
 
 .history-stage-slot.is-ready.is-active {
@@ -1940,13 +1951,13 @@ body {
 .data-table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 12.5px;
+  font-size: 13px;
 }
 
 .data-table th {
   text-align: left;
   padding: 10px 12px;
-  font-size: 11px;
+  font-size: 11.5px;
   font-weight: 600;
   color: var(--text-muted);
   text-transform: uppercase;
@@ -2456,7 +2467,7 @@ body {
   align-items: center;
   gap: 3px;
   cursor: pointer;
-  transition: all 0.14s ease;
+  transition: color 150ms var(--ease), background-color 150ms var(--ease), border-color 150ms var(--ease), opacity 150ms var(--ease), transform 150ms var(--ease);
 }
 
 .dc-tf-slot.covered {
@@ -2508,7 +2519,7 @@ body {
 }
 
 .dc-tf-bars {
-  font-size: 10.5px;
+  font-size: 11.5px;
   display: inline-flex;
   align-items: center;
   gap: 2px;
@@ -2516,7 +2527,7 @@ body {
 }
 
 .dc-tf-span {
-  font-size: 9.5px;
+  font-size: 11.5px;
   color: var(--text-primary);
   opacity: 0.82;
   white-space: nowrap;
@@ -2572,7 +2583,7 @@ body {
 }
 
 .dc-span-badge {
-  font-size: 10.5px;
+  font-size: 11.5px;
   font-weight: 600;
   padding: 2px 7px;
   border-radius: 999px;
@@ -2598,15 +2609,14 @@ body {
 .dc-timeline-fill {
   position: absolute;
   inset: 0;
-  background: linear-gradient(90deg, rgba(16, 185, 129, 0.55) 0%, #10b981 100%);
+  background: var(--emerald);
 }
 
 .dc-timeline-gap {
   position: absolute;
   top: 0;
   bottom: 0;
-  background: #f59e0b;
-  box-shadow: 0 0 6px rgba(245, 158, 11, 0.7);
+  background: var(--amber);
 }
 
 .dc-row-actions {
@@ -2690,7 +2700,7 @@ body {
   justify-content: center;
   gap: 6px;
   cursor: pointer;
-  transition: all 0.14s ease;
+  transition: color 150ms var(--ease), background-color 150ms var(--ease), border-color 150ms var(--ease), opacity 150ms var(--ease), transform 150ms var(--ease);
 }
 
 .dc-atab.active {
@@ -2751,7 +2761,7 @@ body {
    Caliber-Inspired Statistical Verdict Hero & 5-Col Matrix
    ========================================================= */
 .cal-verdict-hero {
-  background: linear-gradient(145deg, rgba(16, 185, 129, 0.08) 0%, #10141b 45%, #0d1016 100%);
+  background: var(--bg-panel);
   border: 1px solid var(--border-subtle);
   border-top: 2px solid var(--emerald);
   border-radius: 12px;
@@ -2763,13 +2773,13 @@ body {
 }
 
 .cal-verdict-hero.promising {
-  background: linear-gradient(145deg, rgba(245, 158, 11, 0.07) 0%, #10141b 45%, #0d1016 100%);
+  background: var(--bg-panel);
   border-top-color: var(--amber);
 }
 
 .cal-verdict-hero.negative,
 .cal-verdict-hero.insufficient {
-  background: linear-gradient(145deg, rgba(239, 68, 68, 0.07) 0%, #10141b 45%, #0d1016 100%);
+  background: var(--bg-panel);
   border-top-color: var(--crimson);
 }
 
@@ -2777,7 +2787,7 @@ body {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  font-size: 10.5px;
+  font-size: 11.5px;
   letter-spacing: 0.06em;
   color: var(--text-muted);
   padding-bottom: 10px;
@@ -2792,7 +2802,7 @@ body {
 }
 
 .cal-eyebrow {
-  font-size: 10.5px;
+  font-size: 11.5px;
   font-weight: 600;
   letter-spacing: 0.08em;
   text-transform: uppercase;
@@ -2833,7 +2843,7 @@ body {
 
 .cal-kv em {
   font-style: normal;
-  font-size: 10.5px;
+  font-size: 11.5px;
 }
 
 .cal-kv strong {
@@ -2883,7 +2893,7 @@ body {
 }
 
 .cal-next-label {
-  font-size: 10px;
+  font-size: 11.5px;
   font-weight: 700;
   letter-spacing: 0.08em;
   color: var(--blue);
@@ -2944,7 +2954,7 @@ body {
 }
 
 .cal-cell-head {
-  font-size: 10px;
+  font-size: 11.5px;
   font-weight: 600;
   letter-spacing: 0.07em;
   text-transform: uppercase;
@@ -3041,7 +3051,7 @@ body {
   color: var(--text-muted);
   font-size: 11px;
   cursor: pointer;
-  transition: all 0.14s ease;
+  transition: color 150ms var(--ease), background-color 150ms var(--ease), border-color 150ms var(--ease), opacity 150ms var(--ease), transform 150ms var(--ease);
 }
 
 .tv-toggle:hover {
@@ -3184,7 +3194,7 @@ body {
 }
 
 .oos-step-tag {
-  font-size: 10.5px;
+  font-size: 11.5px;
   font-weight: 700;
   letter-spacing: 0.04em;
 }
@@ -3598,7 +3608,7 @@ body {
 }
 
 .sd-nav-text small {
-  font-size: 10.5px;
+  font-size: 11.5px;
   color: var(--text-muted);
   white-space: nowrap;
   overflow: hidden;
@@ -3607,7 +3617,7 @@ body {
 
 .sd-nav-count {
   font-style: normal;
-  font-size: 10.5px;
+  font-size: 11.5px;
   padding: 0 5px;
   border-radius: 999px;
   background: var(--bg-elevated);
@@ -3626,7 +3636,7 @@ body {
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 8px;
-  font-size: 10.5px;
+  font-size: 11.5px;
 }
 
 .sd-spec-grid > div {
@@ -3708,7 +3718,7 @@ body {
   cursor: pointer;
   white-space: nowrap;
   flex-shrink: 0;
-  transition: all 0.14s ease;
+  transition: color 150ms var(--ease), background-color 150ms var(--ease), border-color 150ms var(--ease), opacity 150ms var(--ease), transform 150ms var(--ease);
 }
 
 .sd-step-pill:hover {
@@ -3833,7 +3843,7 @@ body {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  font-size: 10.5px;
+  font-size: 11.5px;
   font-weight: 700;
   letter-spacing: 0.04em;
 }
@@ -3844,7 +3854,7 @@ body {
   color: var(--text-secondary);
   border-radius: 4px;
   padding: 1px 7px;
-  font-size: 10.5px;
+  font-size: 11.5px;
   cursor: pointer;
   white-space: nowrap;
   flex-shrink: 0;
@@ -4080,7 +4090,7 @@ body {
   color: var(--text-secondary);
   font-size: 11.5px;
   cursor: pointer;
-  transition: all 0.14s ease;
+  transition: color 150ms var(--ease), background-color 150ms var(--ease), border-color 150ms var(--ease), opacity 150ms var(--ease), transform 150ms var(--ease);
 }
 
 .cp-chip:hover:not(:disabled) {
@@ -4112,8 +4122,8 @@ body {
 }
 
 .cp-composer:focus-within {
-  border-color: rgba(255, 107, 44, 0.55);
-  box-shadow: 0 0 0 2px rgba(255, 107, 44, 0.12);
+  border-color: rgba(52, 211, 153, 0.55);
+  box-shadow: 0 0 0 2px rgba(52, 211, 153, 0.12);
 }
 
 .cp-textarea {
@@ -4152,7 +4162,7 @@ body {
   font-size: 11px;
   font-weight: 500;
   cursor: pointer;
-  transition: all 0.14s ease;
+  transition: color 150ms var(--ease), background-color 150ms var(--ease), border-color 150ms var(--ease), opacity 150ms var(--ease), transform 150ms var(--ease);
 }
 
 .cp-mode-toggle.on {
@@ -4257,7 +4267,7 @@ body {
   font-size: 12px;
   font-weight: 500;
   cursor: pointer;
-  transition: all 0.14s ease;
+  transition: color 150ms var(--ease), background-color 150ms var(--ease), border-color 150ms var(--ease), opacity 150ms var(--ease), transform 150ms var(--ease);
 }
 
 .cmp-series-chip:hover:not(:disabled) {
@@ -4336,7 +4346,7 @@ body {
   display: inline-grid;
   place-items: center;
   background: transparent;
-  transition: all 0.14s ease;
+  transition: color 150ms var(--ease), background-color 150ms var(--ease), border-color 150ms var(--ease), opacity 150ms var(--ease), transform 150ms var(--ease);
 }
 
 .cmp-row-selected {
@@ -4447,7 +4457,7 @@ body {
   border-radius: 3px;
   background: var(--bg-well);
   color: var(--text-secondary);
-  font-size: 9.5px;
+  font-size: 11px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -4455,8 +4465,8 @@ body {
 }
 
 .desk-nav-item.active .desk-nav-pip {
-  color: var(--orange);
-  border-color: rgba(255, 107, 44, 0.35);
+  color: var(--emerald);
+  border-color: rgba(52, 211, 153, 0.35);
 }
 
 .desk-rail-footer {
@@ -4533,7 +4543,6 @@ body {
   height: 7px;
   border-radius: 50%;
   background: var(--emerald);
-  box-shadow: 0 0 8px rgba(45, 212, 191, 0.55);
 }
 
 .desk-main {
@@ -4575,10 +4584,9 @@ body {
 }
 
 .vernier-kicker {
-  font-size: 11.5px;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-  color: var(--text-muted);
+  font-size: 12px;
+  letter-spacing: 0;
+  color: var(--text-secondary);
   font-weight: 500;
 }
 
@@ -4655,7 +4663,7 @@ body {
 }
 
 .desk-table tbody tr.patched {
-  background: rgba(255, 107, 44, 0.055);
+  background: rgba(52, 211, 153, 0.06);
 }
 
 .desk-table tbody td {
@@ -4679,7 +4687,7 @@ body {
 }
 
 .patch-sw.on {
-  border-color: rgba(255, 107, 44, 0.65);
+  border-color: rgba(52, 211, 153, 0.65);
   justify-content: flex-end;
 }
 
@@ -4688,12 +4696,11 @@ body {
   height: 10px;
   border-radius: 2px;
   background: #4b525c;
-  transition: background 140ms ease, box-shadow 140ms ease;
+  transition: background-color 150ms var(--ease);
 }
 
 .patch-sw.on .patch-knob {
   background: var(--orange);
-  box-shadow: 0 0 8px rgba(255, 107, 44, 0.65);
 }
 
 .desk-strat-name {
@@ -4911,7 +4918,7 @@ body {
 }
 
 /* ============================================================================
- * Shiftr-Inspired Modern Matte Dark Strategy Studio Dashboard
+ * Obsidian Precision Strategy Studio Sub-Surface Alignment (Legacy .vs-/.sh-)
  * ============================================================================ */
 
 .vs-shell {
@@ -4919,15 +4926,15 @@ body {
   flex-direction: column;
   height: 100%;
   min-width: 0;
-  background: #111214;
+  background: var(--bg-panel);
 }
 
 .vs-subbar {
-  height: 50px;
+  height: 46px;
   flex-shrink: 0;
-  padding: 0 24px;
-  background: #16181c;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+  padding: 0 20px;
+  background: var(--bg-panel);
+  border-bottom: 1px solid var(--border-subtle);
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -4950,35 +4957,35 @@ body {
 }
 
 .vs-tab {
-  height: 50px;
+  height: 46px;
   padding: 0 12px;
   border: none;
   border-bottom: 2px solid transparent;
   background: transparent;
-  color: #8e95a2;
-  font-size: 13px;
-  font-weight: 400;
+  color: var(--text-secondary);
+  font-size: 13.5px;
+  font-weight: 500;
   cursor: pointer;
   display: inline-flex;
   align-items: center;
   gap: 6px;
   white-space: nowrap;
-  transition: color 140ms ease, border-color 140ms ease;
+  transition: color 150ms var(--ease), border-color 150ms var(--ease);
 }
 
 .vs-tab:hover {
-  color: #f3f4f6;
+  color: var(--text-primary);
 }
 
 .vs-tab.active {
-  color: #f3f4f6;
+  color: var(--text-primary);
   font-weight: 500;
-  border-bottom-color: var(--orange);
+  border-bottom-color: var(--emerald);
 }
 
 .vs-tab-count {
-  font-size: 11px;
-  color: #7c8492;
+  font-size: 11.5px;
+  color: var(--text-muted);
 }
 
 .vs-subbar-right {
@@ -4992,24 +4999,23 @@ body {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 20px 24px 36px;
+  padding: 18px 20px 32px;
   display: flex;
   flex-direction: column;
   gap: 16px;
 }
 
-/* Row 1: Shiftr 3-Column Hero Balance / Performance Cards */
 .sh-top-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 14px;
+  gap: 12px;
 }
 
 .sh-card {
-  background: #181a1f;
-  border: 1px solid rgba(255, 255, 255, 0.06);
-  border-radius: 12px;
-  padding: 18px 20px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  padding: 16px 18px;
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -5025,37 +5031,37 @@ body {
 
 .sh-card-title {
   font-size: 12.5px;
-  color: #939ca8;
-  font-weight: 400;
+  color: var(--text-secondary);
+  font-weight: 500;
 }
 
 .sh-delta-pill {
   display: inline-flex;
   align-items: center;
   padding: 2px 8px;
-  border-radius: 999px;
+  border-radius: 4px;
   font-size: 11.5px;
   font-weight: 500;
-  background: rgba(45, 212, 191, 0.12);
-  color: #2dd4bf;
+  background: var(--emerald-dim);
+  color: var(--emerald);
 }
 
 .sh-delta-pill.neg {
-  background: rgba(251, 113, 133, 0.14);
-  color: #fb7185;
+  background: var(--crimson-dim);
+  color: var(--crimson);
 }
 
 .sh-delta-pill.warm {
-  background: rgba(229, 169, 92, 0.14);
-  color: #e5a95c;
+  background: var(--amber-dim);
+  color: var(--amber);
 }
 
 .sh-hero-num {
-  font-size: 28px;
-  font-weight: 500;
-  letter-spacing: -0.025em;
+  font-size: 26px;
+  font-weight: 600;
+  letter-spacing: -0.03em;
   line-height: 1.15;
-  color: #f3f4f6;
+  color: var(--text-primary);
 }
 
 .sh-card-foot {
@@ -5064,12 +5070,11 @@ body {
   justify-content: space-between;
   gap: 10px;
   font-size: 12px;
-  color: #939ca8;
+  color: var(--text-secondary);
   padding-top: 8px;
-  border-top: 1px solid rgba(255, 255, 255, 0.05);
+  border-top: 1px solid var(--border-subtle);
 }
 
-/* Row 2: Shiftr 2-Column Asymmetric Stage (Left 36% Trades & Stages, Right 64% Charts & Validation) */
 .sh-main-grid {
   display: grid;
   grid-template-columns: minmax(340px, 0.92fr) minmax(0, 1.58fr);
@@ -5084,7 +5089,6 @@ body {
   min-width: 0;
 }
 
-/* Shiftr 2x2 Transaction / Execution Mini-Cards */
 .sh-tx-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -5092,29 +5096,29 @@ body {
 }
 
 .sh-tx-card {
-  background: #14161a;
-  border: 1px solid rgba(255, 255, 255, 0.05);
-  border-radius: 9px;
+  background: var(--bg-panel);
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
   padding: 12px 13px;
   display: flex;
   flex-direction: column;
   gap: 6px;
   cursor: pointer;
   text-align: left;
-  transition: border-color 140ms ease, background 140ms ease;
+  transition: border-color 150ms var(--ease), background 150ms var(--ease);
 }
 
 .sh-tx-card:hover {
-  border-color: rgba(255, 107, 44, 0.45);
-  background: #1b1e24;
+  border-color: var(--border-strong);
+  background: var(--bg-hover);
 }
 
 .sh-tx-top {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  font-size: 11.5px;
-  color: #939ca8;
+  font-size: 12px;
+  color: var(--text-secondary);
 }
 
 .sh-tx-pnl {
@@ -5124,13 +5128,12 @@ body {
 }
 
 .sh-tx-meta {
-  font-size: 11.5px;
-  color: #8e95a2;
+  font-size: 12px;
+  color: var(--text-muted);
   display: flex;
   justify-content: space-between;
 }
 
-/* Shiftr Twin Analytics Cards Below Main Chart */
 .sh-twin-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -5147,27 +5150,26 @@ body {
   display: flex;
   justify-content: space-between;
   font-size: 12px;
-  color: #b0b8c2;
+  color: var(--text-secondary);
 }
 
 .sh-bar-track {
   height: 5px;
   border-radius: 999px;
-  background: #111214;
+  background: var(--bg-canvas);
   overflow: hidden;
 }
 
 .sh-bar-fill {
   height: 100%;
   border-radius: 999px;
-  background: #e5a95c;
+  background: var(--emerald);
 }
 
 .sh-bar-fill.teal {
-  background: #2dd4bf;
+  background: var(--emerald);
 }
 
-/* Shiftr Compact IS / OOS / FULL Rows */
 .sh-stage-list {
   display: flex;
   flex-direction: column;
@@ -5175,8 +5177,8 @@ body {
 }
 
 .sh-stage-row {
-  background: #14161a;
-  border: 1px solid rgba(255, 255, 255, 0.05);
+  background: var(--bg-panel);
+  border: 1px solid var(--border-subtle);
   border-radius: 8px;
   padding: 10px 12px;
   display: flex;
@@ -5184,16 +5186,16 @@ body {
   justify-content: space-between;
   gap: 10px;
   cursor: pointer;
-  transition: border-color 140ms ease, background 140ms ease;
+  transition: border-color 150ms var(--ease), background 150ms var(--ease);
 }
 
 .sh-stage-row:hover {
-  background: #1b1e24;
+  background: var(--bg-hover);
 }
 
 .sh-stage-row.active {
-  border-color: rgba(229, 169, 92, 0.45);
-  background: rgba(229, 169, 92, 0.06);
+  border-color: rgba(52, 211, 153, 0.35);
+  background: var(--emerald-dim);
 }
 
 @media (max-width: 1180px) {

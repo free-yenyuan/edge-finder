@@ -37,7 +37,7 @@ import { TradeOverlayPrimitive, type ResolvedOverlay } from "@/components/TradeC
 
 const CHART_TIMEFRAMES = ["1s", "5s", "15s", "1m", "5m", "15m", "1h", "4h", "1d"] as const;
 
-const PRESET_COLORS = ["#ef4444", "#22c55e", "#38bdf8", "#f59e0b", "#a855f7"] as const;
+const PRESET_COLORS = ["#34D399", "#E15B64", "#38BDF8", "#9CA3AD", "#A855F7"] as const;
 
 function isoToUnixSec(iso?: string | number | null): number | null {
   if (iso === undefined || iso === null || iso === "") return null;
@@ -108,7 +108,7 @@ export function TradeChartModal({
   const [zoneLabel, setZoneLabel] = useState<string>("");
   const [txtLabel, setTxtLabel] = useState<string>("");
   const [txtPos, setTxtPos] = useState<"aboveBar" | "belowBar">("aboveBar");
-  const [ovColor, setOvColor] = useState<string>("#ef4444");
+  const [ovColor, setOvColor] = useState<string>("#34D399");
 
   useEffect(() => {
     setChartTf(strategy.timeframe || "1m");
@@ -485,8 +485,8 @@ export function TradeChartModal({
       style={{
         position: "fixed",
         inset: 0,
-        background: "rgba(0, 0, 0, 0.72)",
-        backdropFilter: "blur(4px)",
+        background: "rgba(8, 9, 10, 0.78)",
+        backdropFilter: "blur(6px)",
         zIndex: 1000,
         display: "flex",
         alignItems: "center",
@@ -499,105 +499,127 @@ export function TradeChartModal({
         style={{
           width: "min(1220px, 96vw)",
           maxHeight: "94vh",
-          background: "#13151A",
-          border: "1px solid rgba(255, 255, 255, 0.08)",
-          borderRadius: 12,
+          background: "#0E0F11",
+          border: "1px solid rgba(255, 255, 255, 0.12)",
+          borderRadius: 10,
           overflow: "hidden",
-          boxShadow: "0 28px 80px rgba(0, 0, 0, 0.78)",
+          boxShadow: "0 28px 80px rgba(0, 0, 0, 0.82)",
           display: "flex",
           flexDirection: "column",
         }}
       >
-        {/* Sleek Unified Matte Header (Trade Outcome + Telemetry + Compact Controls) */}
+        {/* Obsidian Precision Modal Header (matching studio-orderflow-modal-zh.png) */}
         <div
           style={{
             display: "flex",
             justifyContent: "space-between",
             alignItems: "center",
             padding: "0 16px",
-            height: 52,
-            background: "#16181D",
-            borderBottom: "1px solid rgba(255, 255, 255, 0.06)",
+            height: 48,
+            background: "#0E0F11",
+            borderBottom: "1px solid rgba(255, 255, 255, 0.08)",
             gap: 12,
           }}
         >
-          <div style={{ display: "flex", alignItems: "center", gap: 12, minWidth: 0, overflow: "hidden" }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0, overflow: "hidden" }}>
+            <span className="op-mono" style={{ fontSize: 13.5, fontWeight: 600, color: "#F7F7F8" }}>
+              #{String(tradeIndex + 1).padStart(3, "0")} · {strategy.symbol}
+            </span>
             <span
-              className="mono"
-              style={{
-                padding: "2px 8px",
-                borderRadius: 4,
-                fontSize: 11.5,
-                fontWeight: 500,
-                background: trade.side === "LONG" ? "rgba(45, 212, 191, 0.14)" : "rgba(251, 113, 133, 0.14)",
-                color: trade.side === "LONG" ? "#2DD4BF" : "#FB7185",
-              }}
+              className={trade.side === "LONG" ? "op-badge-emerald op-mono" : "op-badge-crimson op-mono"}
+              style={{ fontSize: 11.5, fontWeight: 500 }}
             >
               {trade.side}
             </span>
-            <span className="mono" style={{ fontSize: 14, fontWeight: 500, color: "#F3F4F6" }}>
-              {strategy.symbol}
+
+            <span className="op-mono" style={{ fontSize: 12.5, color: "#9CA3AD", whiteSpace: "nowrap" }}>
+              {trade.entry_price.toFixed(2)} → {trade.exit_price.toFixed(2)}
             </span>
+
             <span
-              className={`mono ${trade.net_pnl >= 0 ? "text-emerald" : "text-crimson"}`}
-              style={{ fontSize: 15, fontWeight: 500, letterSpacing: "-0.015em" }}
+              className={`op-mono ${trade.net_pnl >= 0 ? "op-text-emerald" : "op-text-crimson"}`}
+              style={{ fontSize: 13.5, fontWeight: 600, letterSpacing: "-0.015em", whiteSpace: "nowrap" }}
             >
-              {trade.net_pnl >= 0 ? "+" : "-"}${Math.abs(trade.net_pnl).toFixed(0)}
-              {trade.r_multiple !== undefined && (
-                <span style={{ fontSize: 12, marginLeft: 5, opacity: 0.88 }}>
-                  ({trade.r_multiple >= 0 ? "+" : ""}{trade.r_multiple.toFixed(2)}R)
-                </span>
-              )}
+              {trade.r_multiple !== undefined
+                ? `${trade.r_multiple >= 0 ? "+" : ""}${trade.r_multiple.toFixed(2)}R`
+                : ""}
+              <span style={{ fontSize: 12, marginLeft: trade.r_multiple !== undefined ? 6 : 0, opacity: 0.9 }}>
+                ({trade.net_pnl >= 0 ? "+" : "-"}${Math.abs(trade.net_pnl).toFixed(0)})
+              </span>
             </span>
 
-            <span style={{ width: 1, height: 16, background: "rgba(255,255,255,0.08)" }} />
+            <span style={{ width: 1, height: 14, background: "rgba(255,255,255,0.08)" }} />
 
-            <div className="mono" style={{ display: "flex", alignItems: "center", gap: 12, fontSize: 12, color: "#939CA8", whiteSpace: "nowrap", overflow: "hidden" }}>
-              <span>{trade.entry_price.toFixed(2)} → {trade.exit_price.toFixed(2)}</span>
+            <div className="op-mono" style={{ display: "flex", alignItems: "center", gap: 10, fontSize: 12, color: "#5C6370", whiteSpace: "nowrap", overflow: "hidden" }}>
               <span>{trade.qty} 手</span>
               {trade.mae_r !== undefined && trade.mfe_r !== undefined && (
                 <span>
-                  MAE <span className="text-crimson">{trade.mae_r.toFixed(2)}R</span> / MFE <span className="text-emerald">+{trade.mfe_r.toFixed(2)}R</span>
+                  MAE <span className="op-text-crimson">{trade.mae_r.toFixed(2)}R</span> / MFE <span className="op-text-emerald">+{trade.mfe_r.toFixed(2)}R</span>
                 </span>
               )}
-              <span>#{tradeIndex + 1}/{trades.length}</span>
+              <span>{tradeIndex + 1}/{trades.length}</span>
             </div>
           </div>
 
           <div style={{ display: "flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
+            <div className="op-pill-group">
+              <button
+                type="button"
+                className="op-pill"
+                disabled={tradeIndex <= 0}
+                onClick={() => onChangeIndex(tradeIndex - 1)}
+                style={{ padding: "4px 6px", opacity: tradeIndex <= 0 ? 0.35 : 1 }}
+                title="上一笔交易 (←)"
+                aria-label="上一笔交易"
+              >
+                <ChevronLeft size={14} />
+              </button>
+              <button
+                type="button"
+                className="op-pill"
+                disabled={tradeIndex >= trades.length - 1}
+                onClick={() => onChangeIndex(tradeIndex + 1)}
+                style={{ padding: "4px 6px", opacity: tradeIndex >= trades.length - 1 ? 0.35 : 1 }}
+                title="下一笔交易 (→)"
+                aria-label="下一笔交易"
+              >
+                <ChevronRight size={14} />
+              </button>
+            </div>
+
             <button
               type="button"
               onClick={() => setShowOverlays((v) => !v)}
-              className="mono"
+              className="op-mono"
               style={{
-                height: 30,
+                height: 28,
                 padding: "0 10px",
                 borderRadius: 6,
-                border: "1px solid rgba(255,255,255,0.08)",
-                background: showOverlays ? "#22262E" : "transparent",
-                color: showOverlays ? "#ECEEF0" : "#8E95A2",
+                border: showOverlays ? "1px solid rgba(52, 211, 153, 0.35)" : "1px solid rgba(255,255,255,0.08)",
+                background: showOverlays ? "rgba(52, 211, 153, 0.12)" : "#131417",
+                color: showOverlays ? "#34D399" : "#9CA3AD",
                 fontSize: 11.5,
                 cursor: "pointer",
                 display: "inline-flex",
                 alignItems: "center",
                 gap: 5,
               }}
-              title="显示或隐藏图表标注"
+              title="显示或隐藏策略标注"
             >
               {showOverlays ? <Eye size={13} /> : <EyeOff size={13} />}
-              标注 {overlays.length}
+              策略标注 {overlays.length}
             </button>
 
             <button
               type="button"
               onClick={() => setShowPanel((v) => !v)}
               style={{
-                height: 30,
+                height: 28,
                 padding: "0 10px",
                 borderRadius: 6,
-                border: showPanel ? "1px solid rgba(255, 107, 44, 0.55)" : "1px solid rgba(255,255,255,0.08)",
-                background: showPanel ? "rgba(255, 107, 44, 0.12)" : "#1C1F26",
-                color: showPanel ? "#FF6B2C" : "#D0D6DF",
+                border: showPanel ? "1px solid rgba(52, 211, 153, 0.45)" : "1px solid rgba(255,255,255,0.12)",
+                background: showPanel ? "rgba(52, 211, 153, 0.12)" : "#131417",
+                color: showPanel ? "#34D399" : "#F7F7F8",
                 fontSize: 12,
                 cursor: "pointer",
                 display: "inline-flex",
@@ -608,58 +630,23 @@ export function TradeChartModal({
               <MessageSquareText size={13} /> 复盘笔记
             </button>
 
-            <div className="desk-seg" style={{ marginLeft: 2 }}>
-              <button
-                type="button"
-                className="desk-seg-btn"
-                disabled={tradeIndex <= 0}
-                onClick={() => onChangeIndex(tradeIndex - 1)}
-                style={{ padding: "4px 6px" }}
-                title="上一笔交易 (←)"
-                aria-label="上一笔交易"
-              >
-                <ChevronLeft size={14} />
-              </button>
-              <button
-                type="button"
-                className="desk-seg-btn"
-                disabled={tradeIndex >= trades.length - 1}
-                onClick={() => onChangeIndex(tradeIndex + 1)}
-                style={{ padding: "4px 6px" }}
-                title="下一笔交易 (→)"
-                aria-label="下一笔交易"
-              >
-                <ChevronRight size={14} />
-              </button>
-            </div>
-
             <button
               type="button"
               onClick={onClose}
-              style={{
-                width: 30,
-                height: 30,
-                borderRadius: 6,
-                border: "none",
-                background: "transparent",
-                color: "#8E95A2",
-                cursor: "pointer",
-                display: "grid",
-                placeItems: "center",
-              }}
+              className="op-icon-btn"
               title="关闭 (Esc)"
               aria-label="关闭弹窗"
             >
-              <X size={16} />
+              <X size={15} />
             </button>
           </div>
         </div>
 
         {/* OpenMarket Orderflow Canvas (Unified Timeframe + Orderflow Toolbar + High-DPI Canvas) */}
-        <div style={{ position: "relative", minHeight: showPanel ? 450 : 540, background: "#0B0D10" }}>
+        <div style={{ position: "relative", minHeight: showPanel ? 450 : 540, background: "#0E0F11" }}>
           {loading && (
             <div
-              className="mono text-muted"
+              className="op-mono op-text-muted"
               style={{
                 position: "absolute",
                 inset: 0,
@@ -668,14 +655,14 @@ export function TradeChartModal({
                 justifyContent: "center",
                 fontSize: 12.5,
                 zIndex: 2,
-                background: "rgba(11, 13, 16, 0.72)",
+                background: "rgba(14, 15, 17, 0.78)",
               }}
             >
-              正在加载 OpenMarket L2/L3 订单流切片...
+              正在加载 L2/L3 订单流切片...
             </div>
           )}
           {error && (
-            <div className="error-banner mono" style={{ margin: 16 }}>
+            <div className="error-banner op-mono" style={{ margin: 16 }}>
               {error}
             </div>
           )}
@@ -697,13 +684,13 @@ export function TradeChartModal({
                         padding: "3px 6px",
                         fontSize: 11.5,
                         borderRadius: 4,
-                        border: "none",
+                        border: active ? "1px solid rgba(52, 211, 153, 0.35)" : "1px solid transparent",
                         cursor: "pointer",
                         fontFamily: "inherit",
                         fontWeight: active ? 500 : 400,
-                        background: active ? "#22262E" : "transparent",
-                        color: active ? "#FF6B2C" : "#8E95A2",
-                        transition: "color 120ms ease, background 120ms ease",
+                        background: active ? "rgba(52, 211, 153, 0.12)" : "transparent",
+                        color: active ? "#34D399" : "#9CA3AD",
+                        transition: "color 140ms ease, background 140ms ease",
                       }}
                     >
                       {tf}
@@ -715,50 +702,53 @@ export function TradeChartModal({
           />
         </div>
 
-        {/* Compact 1-Line Strategy Note Footer when Review Panel is Collapsed */}
-        {!showPanel && (trade.note || userNote) && (
+        {/* Compact 1-Line Strategy Note Footer (matching studio-orderflow-modal-zh.png bottom bar) */}
+        {!showPanel && (
           <div
-            className="mono"
+            className="op-mono"
             style={{
-              padding: "8px 16px",
-              background: "#13151A",
-              borderTop: "1px solid rgba(255,255,255,0.06)",
+              padding: "9px 16px",
+              background: "#0E0F11",
+              borderTop: "1px solid rgba(255,255,255,0.08)",
               display: "flex",
               alignItems: "center",
               justifyContent: "space-between",
               gap: 12,
-              fontSize: 11.5,
-              color: "#9BA3B0",
+              fontSize: 12,
+              color: "#9CA3AD",
             }}
           >
             <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-              <span style={{ color: "#E5A95C", marginRight: 8 }}>判定记录</span>
-              {userNote || trade.note}
+              <span style={{ color: "#34D399", marginRight: 8 }}>判定:</span>
+              {userNote || trade.note || `${trade.entry_regime || "默认体制"} · 持仓 ${trade.bars_held} 根 K 线`}
             </span>
-            <button
-              type="button"
-              onClick={() => setShowPanel(true)}
-              style={{
-                background: "transparent",
-                border: "none",
-                color: "#FF6B2C",
-                fontSize: 11.5,
-                cursor: "pointer",
-                whiteSpace: "nowrap",
-                fontFamily: "inherit",
-              }}
-            >
-              编辑备注与标注 →
-            </button>
+            <div style={{ display: "inline-flex", alignItems: "center", gap: 8, flexShrink: 0 }}>
+              <button
+                type="button"
+                onClick={() => setShowPanel(true)}
+                className="op-btn-secondary"
+                style={{ padding: "4px 10px", fontSize: 11.5 }}
+              >
+                追加复盘标注
+              </button>
+              <button
+                type="button"
+                onClick={onClose}
+                className="op-btn-secondary"
+                style={{ padding: "4px 10px", fontSize: 11.5, color: "#9CA3AD" }}
+              >
+                关闭 (ESC)
+              </button>
+            </div>
           </div>
         )}
 
-        {/* Post-Trade Review Notes & Interactive Chart Overlay Drawer (Matte Dark Unified) */}
+        {/* Post-Trade Review Notes & Interactive Chart Overlay Drawer (Obsidian Precision) */}
         {showPanel && (
           <div
             style={{
-              borderTop: "1px solid rgba(255,255,255,0.06)",
-              background: "#14161B",
+              borderTop: "1px solid rgba(255,255,255,0.08)",
+              background: "#131417",
               padding: "12px 16px 14px",
               overflowY: "auto",
               maxHeight: 240,
@@ -770,17 +760,17 @@ export function TradeChartModal({
             {/* Strategy Auto-Note */}
             {trade.note && (
               <div
-                className="mono"
+                className="op-mono"
                 style={{
                   fontSize: 11.5,
                   padding: "6px 10px",
                   borderRadius: 6,
-                  background: "rgba(56, 189, 248, 0.08)",
-                  border: "1px solid rgba(56, 189, 248, 0.22)",
-                  color: "#bae6fd",
+                  background: "rgba(52, 211, 153, 0.08)",
+                  border: "1px solid rgba(52, 211, 153, 0.28)",
+                  color: "#F7F7F8",
                 }}
               >
-                <strong style={{ color: "#38bdf8", marginRight: 6 }}>策略判定记录:</strong>
+                <strong style={{ color: "#34D399", marginRight: 6 }}>策略判定记录:</strong>
                 {trade.note}
               </div>
             )}
@@ -789,30 +779,27 @@ export function TradeChartModal({
             <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
               <input
                 type="text"
+                className="op-input"
                 value={userNote}
                 onChange={(e) => setUserNote(e.target.value)}
                 placeholder="输入该笔交易的复盘备注（如：假突破回踩有效 / 止损过窄被扫 / 符合 p-b 结构）..."
                 style={{
                   flex: 1,
-                  background: "#161d28",
-                  border: "1px solid var(--border-subtle)",
-                  borderRadius: 6,
                   padding: "6px 10px",
-                  color: "var(--text-primary)",
                   fontSize: 12,
                 }}
               />
               <button
                 type="button"
-                className="btn-primary"
+                className="op-btn-primary"
                 disabled={saving || !runId}
                 onClick={() => void persistAnnotations(userNote, overlays)}
-                style={{ padding: "6px 12px", fontSize: 12, display: "inline-flex", alignItems: "center", gap: 5 }}
+                style={{ padding: "6px 12px", fontSize: 12 }}
               >
                 <Save size={13} /> {saving ? "保存中..." : "保存备注"}
               </button>
               {saveMsg && (
-                <span className="mono text-emerald" style={{ fontSize: 11.5 }}>
+                <span className="op-mono op-text-emerald" style={{ fontSize: 11.5 }}>
                   {saveMsg}
                 </span>
               )}
@@ -827,21 +814,21 @@ export function TradeChartModal({
                 gap: 6,
                 padding: "7px 10px",
                 borderRadius: 6,
-                background: "rgba(255,255,255,0.025)",
-                border: "1px solid var(--border-subtle)",
+                background: "#0E0F11",
+                border: "1px solid rgba(255,255,255,0.08)",
                 fontSize: 11.5,
               }}
             >
               <select
                 value={addType}
                 onChange={(e) => setAddType(e.target.value as "level" | "zone" | "text")}
-                className="mono"
+                className="op-mono"
                 style={{
-                  background: "#161d28",
-                  border: "1px solid var(--border-subtle)",
+                  background: "#131417",
+                  border: "1px solid rgba(255,255,255,0.12)",
                   borderRadius: 5,
                   padding: "4px 6px",
-                  color: "var(--text-primary)",
+                  color: "#F7F7F8",
                   fontSize: 11.5,
                 }}
               >
@@ -858,20 +845,20 @@ export function TradeChartModal({
                     value={lvlPrice}
                     onChange={(e) => setLvlPrice(e.target.value)}
                     placeholder="价格"
-                    className="mono"
-                    style={{ width: 92, background: "#161d28", border: "1px solid var(--border-subtle)", borderRadius: 5, padding: "4px 6px", color: "var(--text-primary)", fontSize: 11.5 }}
+                    className="op-mono"
+                    style={{ width: 92, background: "#131417", border: "1px solid rgba(255,255,255,0.12)", borderRadius: 5, padding: "4px 6px", color: "#F7F7F8", fontSize: 11.5 }}
                   />
                   <input
                     type="text"
                     value={lvlLabel}
                     onChange={(e) => setLvlLabel(e.target.value)}
-                    placeholder="标注文字 (如 test1 / IVB High)"
-                    style={{ width: 170, background: "#161d28", border: "1px solid var(--border-subtle)", borderRadius: 5, padding: "4px 6px", color: "var(--text-primary)", fontSize: 11.5 }}
+                    placeholder="标注文字 (如 VAH / IVB High)"
+                    style={{ width: 170, background: "#131417", border: "1px solid rgba(255,255,255,0.12)", borderRadius: 5, padding: "4px 6px", color: "#F7F7F8", fontSize: 11.5 }}
                   />
                   <select
                     value={lvlStyle}
                     onChange={(e) => setLvlStyle(e.target.value as "solid" | "dashed" | "dotted")}
-                    style={{ background: "#161d28", border: "1px solid var(--border-subtle)", borderRadius: 5, padding: "4px 6px", color: "var(--text-primary)", fontSize: 11.5 }}
+                    style={{ background: "#131417", border: "1px solid rgba(255,255,255,0.12)", borderRadius: 5, padding: "4px 6px", color: "#F7F7F8", fontSize: 11.5 }}
                   >
                     <option value="solid">实线</option>
                     <option value="dashed">虚线</option>
@@ -888,8 +875,8 @@ export function TradeChartModal({
                     value={zoneLow}
                     onChange={(e) => setZoneLow(e.target.value)}
                     placeholder="下沿价"
-                    className="mono"
-                    style={{ width: 84, background: "#161d28", border: "1px solid var(--border-subtle)", borderRadius: 5, padding: "4px 6px", color: "var(--text-primary)", fontSize: 11.5 }}
+                    className="op-mono"
+                    style={{ width: 84, background: "#131417", border: "1px solid rgba(255,255,255,0.12)", borderRadius: 5, padding: "4px 6px", color: "#F7F7F8", fontSize: 11.5 }}
                   />
                   <input
                     type="number"
@@ -897,8 +884,8 @@ export function TradeChartModal({
                     value={zoneHigh}
                     onChange={(e) => setZoneHigh(e.target.value)}
                     placeholder="上沿价"
-                    className="mono"
-                    style={{ width: 84, background: "#161d28", border: "1px solid var(--border-subtle)", borderRadius: 5, padding: "4px 6px", color: "var(--text-primary)", fontSize: 11.5 }}
+                    className="op-mono"
+                    style={{ width: 84, background: "#131417", border: "1px solid rgba(255,255,255,0.12)", borderRadius: 5, padding: "4px 6px", color: "#F7F7F8", fontSize: 11.5 }}
                   />
                   <input
                     type="number"
@@ -906,15 +893,15 @@ export function TradeChartModal({
                     value={zoneMid}
                     onChange={(e) => setZoneMid(e.target.value)}
                     placeholder="中轴虚线(可选)"
-                    className="mono"
-                    style={{ width: 96, background: "#161d28", border: "1px solid var(--border-subtle)", borderRadius: 5, padding: "4px 6px", color: "var(--text-primary)", fontSize: 11.5 }}
+                    className="op-mono"
+                    style={{ width: 96, background: "#131417", border: "1px solid rgba(255,255,255,0.12)", borderRadius: 5, padding: "4px 6px", color: "#F7F7F8", fontSize: 11.5 }}
                   />
                   <input
                     type="text"
                     value={zoneLabel}
                     onChange={(e) => setZoneLabel(e.target.value)}
                     placeholder="区域名 (如 Demand / VA)"
-                    style={{ width: 145, background: "#161d28", border: "1px solid var(--border-subtle)", borderRadius: 5, padding: "4px 6px", color: "var(--text-primary)", fontSize: 11.5 }}
+                    style={{ width: 145, background: "#131417", border: "1px solid rgba(255,255,255,0.12)", borderRadius: 5, padding: "4px 6px", color: "#F7F7F8", fontSize: 11.5 }}
                   />
                 </>
               )}
@@ -926,12 +913,12 @@ export function TradeChartModal({
                     value={txtLabel}
                     onChange={(e) => setTxtLabel(e.target.value)}
                     placeholder="K 线文字标注内容"
-                    style={{ width: 190, background: "#161d28", border: "1px solid var(--border-subtle)", borderRadius: 5, padding: "4px 6px", color: "var(--text-primary)", fontSize: 11.5 }}
+                    style={{ width: 190, background: "#131417", border: "1px solid rgba(255,255,255,0.12)", borderRadius: 5, padding: "4px 6px", color: "#F7F7F8", fontSize: 11.5 }}
                   />
                   <select
                     value={txtPos}
                     onChange={(e) => setTxtPos(e.target.value as "aboveBar" | "belowBar")}
-                    style={{ background: "#161d28", border: "1px solid var(--border-subtle)", borderRadius: 5, padding: "4px 6px", color: "var(--text-primary)", fontSize: 11.5 }}
+                    style={{ background: "#131417", border: "1px solid rgba(255,255,255,0.12)", borderRadius: 5, padding: "4px 6px", color: "#F7F7F8", fontSize: 11.5 }}
                   >
                     <option value="aboveBar">K 线上方</option>
                     <option value="belowBar">K 线下方</option>
@@ -962,20 +949,20 @@ export function TradeChartModal({
 
               <button
                 type="button"
-                className="btn-secondary"
+                className="op-btn-secondary"
                 onClick={handleAddOverlay}
-                style={{ padding: "4px 10px", fontSize: 11.5, display: "inline-flex", alignItems: "center", gap: 4 }}
+                style={{ padding: "4px 10px", fontSize: 11.5 }}
               >
                 <Plus size={13} /> 添加到图表
               </button>
 
               {pickedPrice && (
-                <span className="mono text-muted" style={{ fontSize: 11, marginLeft: "auto" }}>
+                <span className="op-mono op-text-muted" style={{ fontSize: 11, marginLeft: "auto" }}>
                   已点选图表: {pickedPrice} {pickedTime ? `@ ${pickedTime.slice(11, 19)}` : ""}
                 </span>
               )}
               {!pickedPrice && (
-                <span className="mono text-muted" style={{ fontSize: 11, marginLeft: "auto" }}>
+                <span className="op-mono op-text-muted" style={{ fontSize: 11, marginLeft: "auto" }}>
                   提示：点击图表任意 K 线可自动拾取价格与时间起点
                 </span>
               )}
@@ -994,7 +981,7 @@ export function TradeChartModal({
                   return (
                     <span
                       key={ov.id || `${ov.type}-${idx}`}
-                      className="mono"
+                      className="op-mono"
                       style={{
                         display: "inline-flex",
                         alignItems: "center",
@@ -1002,9 +989,9 @@ export function TradeChartModal({
                         padding: "3px 8px",
                         borderRadius: 999,
                         fontSize: 11,
-                        background: "rgba(255,255,255,0.04)",
-                        border: `1px solid ${ov.color || "var(--border-subtle)"}`,
-                        color: "var(--text-primary)",
+                        background: "#0E0F11",
+                        border: `1px solid ${ov.color || "rgba(255,255,255,0.16)"}`,
+                        color: "#F7F7F8",
                       }}
                     >
                       <span
@@ -1012,10 +999,10 @@ export function TradeChartModal({
                           width: 7,
                           height: 7,
                           borderRadius: ov.type === "zone" ? 2 : "50%",
-                          background: ov.color || "#38bdf8",
+                          background: ov.color || "#34D399",
                         }}
                       />
-                      <span className="text-muted" style={{ fontSize: 10 }}>
+                      <span className="op-text-muted" style={{ fontSize: 10 }}>
                         {ov.source === "user" ? "手动" : "策略"}
                       </span>
                       <span>{tagText}</span>
@@ -1025,7 +1012,7 @@ export function TradeChartModal({
                         style={{
                           background: "transparent",
                           border: "none",
-                          color: "var(--text-muted)",
+                          color: "#5C6370",
                           cursor: "pointer",
                           padding: 0,
                           display: "inline-flex",

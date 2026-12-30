@@ -2,22 +2,17 @@
 
 import React, { useMemo, useRef, useState } from "react";
 import {
-  AlertTriangle,
-  CalendarRange,
-  CheckCircle2,
   ChevronDown,
   ChevronUp,
-  CloudDownload,
   FileSpreadsheet,
   FolderOpen,
-  Plus,
   RefreshCw,
   Trash2,
   Upload,
 } from "lucide-react";
 import { api, type DatasetInfo, type UploadProgress } from "@/lib/api";
 
-const MATRIX_TIMEFRAMES = ["1s", "1m", "5m", "15m", "1h", "4h", "1d"] as const;
+const MATRIX_TIMEFRAMES = ["1s", "1m", "5m", "15m", "1h", "1d"] as const;
 const ALL_UPLOAD_TFS = ["1s", "5s", "15s", "30s", "1m", "5m", "15m", "30m", "1h", "4h", "1d"];
 const BINANCE_TFS = ["1s", "1m", "5m", "15m", "30m", "1h", "4h", "1d"];
 const TF_SECONDS: Record<string, number> = {
@@ -50,59 +45,60 @@ function findAggregatableSource(items: DatasetInfo[], targetTf: string): Dataset
 }
 
 function formatBars(n: number): string {
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
-  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}k`;
-  return String(n);
+  if (n >= 10_000) return `${(n / 10_000).toFixed(n >= 1_000_000 ? 0 : 1)}万行`;
+  return `${n.toLocaleString()}行`;
 }
 
 function formatSize(kb: number): string {
+  if (kb >= 1024 * 1024) return `${(kb / (1024 * 1024)).toFixed(2)} GB`;
   if (kb >= 1024) return `${(kb / 1024).toFixed(1)} MB`;
   return `${kb.toFixed(0)} KB`;
 }
 
-function formatSpanLabel(start: string, end: string): string {
-  if (!start || !end) return "";
-  const s = new Date(start.replace(" ", "T")).getTime();
-  const e = new Date(end.replace(" ", "T")).getTime();
-  if (Number.isNaN(s) || Number.isNaN(e) || e <= s) return "";
-  const diffHours = (e - s) / 3_600_000;
-  if (diffHours < 48) return `${Math.max(1, Math.round(diffHours))} 小时`;
-  const days = diffHours / 24;
-  if (days < 60) return `${Math.round(days)} 天`;
-  return `${(days / 30).toFixed(1)} 个月`;
+function formatTierLabel(d: DatasetInfo): string {
+  if (d.data_level === "MBO") return "L3 MBO";
+  if (d.data_level === "L2") return d.l2_depth ? `L2 ${d.l2_depth}档` : "L2 盘口";
+  if (d.data_level === "OPT") return "OPT 雷达";
+  return "L1 OHLCV";
 }
 
-function formatShortRange(start: string, end: string): string {
-  if (!start || !end) return "";
-  const sYear = start.slice(0, 4);
-  const eYear = end.slice(0, 4);
-  if (sYear === eYear) {
-    return `${start.slice(5, 10)}~${end.slice(5, 10)}`;
-  }
-  return `${start.slice(2, 7)}~${end.slice(2, 7)}`;
-}
-
-function CoverageTimelineBar({ dataset }: { dataset: DatasetInfo }) {
+function InlineGapBar({ dataset }: { dataset: DatasetInfo }) {
   const s = new Date(dataset.start.replace(" ", "T")).getTime();
   const e = new Date(dataset.end.replace(" ", "T")).getTime();
   const total = e - s;
   const gaps = dataset.top_gaps || [];
 
   return (
-    <div className="dc-timeline-bar" title={`时间覆盖：${dataset.start} → ${dataset.end}`}>
-      <div className="dc-timeline-fill" />
+    <div
+      style={{
+        position: "relative",
+        height: 5,
+        width: 84,
+        borderRadius: 3,
+        background: "var(--op-surface)",
+        overflow: "hidden",
+      }}
+      title={`时间覆盖：${dataset.start} → ${dataset.end}`}
+    >
+      <div style={{ position: "absolute", inset: 0, background: "var(--op-emerald)", opacity: 0.85 }} />
       {total > 0 &&
         gaps.map((g, idx) => {
           const gs = new Date(g.start.replace(" ", "T")).getTime();
           const ge = new Date(g.end.replace(" ", "T")).getTime();
           if (Number.isNaN(gs) || Number.isNaN(ge) || ge <= gs) return null;
           const left = Math.max(0, Math.min(100, ((gs - s) / total) * 100));
-          const width = Math.max(1.2, Math.min(100 - left, ((ge - gs) / total) * 100));
+          const width = Math.max(3, Math.min(100 - left, ((ge - gs) / total) * 100));
           return (
             <div
               key={idx}
-              className="dc-timeline-gap"
-              style={{ left: `${left}%`, width: `${width}%` }}
+              style={{
+                position: "absolute",
+                top: 0,
+                bottom: 0,
+                left: `${left}%`,
+                width: `${width}%`,
+                background: "var(--op-crimson)",
+              }}
               title={`空缺 ${g.duration}：${g.start} → ${g.end}`}
             />
           );
@@ -136,10 +132,10 @@ export function DataCenterView({
 }) {
   const [filter, setFilter] = useState<"all" | "futures" | "crypto" | "gaps">("all");
   const [expandedGaps, setExpandedGaps] = useState<Record<string, boolean>>({});
-  const [actionTab, setActionTab] = useState<"upload" | "local" | "binance">("upload");
+  const [actionTab, setActionTab] = useState<"local" | "upload" | "binance">("local");
 
   // Upload state (supports multi-file multi-GB MBO queue)
-  const [uploadSymbol, setUploadSymbol] = useState("ES");
+  const [uploadSymbol, setUploadSymbol] = useState("NQ");
   const [uploadTf, setUploadTf] = useState("1s");
   const [mergeMode, setMergeMode] = useState<"merge" | "replace">("merge");
   const [uploadFiles, setUploadFiles] = useState<File[]>([]);
@@ -265,7 +261,7 @@ export function DataCenterView({
             ? ` · L2 ${lastRes.dataset.l2_depth || 1}档盘口`
             : "";
         setNotice(
-          `已成功导入 ${uploadFiles.length} 个文件至 ${lastRes.dataset.symbol} (${lastRes.dataset.timeframe})${levelTag}，当前累计 ${lastRes.dataset.bars.toLocaleString()} 根 K 线`
+          `已成功导入 ${uploadFiles.length} 个文件至 ${lastRes.dataset.symbol} (${lastRes.dataset.timeframe})${levelTag}，累计 ${lastRes.dataset.bars.toLocaleString()} 根 K 线`
         );
       }
       setUploadFiles([]);
@@ -282,7 +278,7 @@ export function DataCenterView({
   const handleLocalImport = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!localPath.trim()) {
-      setError("请输入本机文件或文件夹的绝对路径（如 D:\\data\\nq-mbo-2025-04-07-week.parquet）");
+      setError("请输入本机文件或文件夹的绝对路径（如 D:\\databento\\GLBX-MDP3-NQ\\）");
       return;
     }
     setUploading(true);
@@ -351,773 +347,690 @@ export function DataCenterView({
   };
 
   return (
-    <div className="dc-page">
-      {/* Editorial Hero Header */}
-      <section className="hub-hero">
-        <div>
-          <h1 className="editorial-title">本地行情数据中心</h1>
-          <p className="hub-subtitle">
-            盘点各期货与加密品种的周期覆盖与断档空缺；点击任意空缺周期槽，右侧自动带入导入目标
-          </p>
+    <div style={{ display: "flex", flexDirection: "column", height: "100%", minHeight: 0 }}>
+      {/* Top 44px Contextual Strip */}
+      <header className="op-strip" style={{ flexWrap: "wrap", padding: "6px 16px" }}>
+        <div className="op-strip-title">
+          <span>数据中心</span>
+          <span className="op-strip-sub">/ MBO 与多周期本地行情库</span>
+          <span className="op-badge-neutral op-mono">
+            {datasets.length} 数据集 · {formatSize(summary.totalKb)}
+          </span>
         </div>
 
-        <div className="hub-summary mono">
-          <div className="hub-sum-item">
-            <span className="hub-sum-label">已入库数据集</span>
-            <span className="hub-sum-value">{datasets.length}</span>
+        <div style={{ display: "flex", alignItems: "center", gap: 14, flexWrap: "wrap" }}>
+          <div className="op-pill-group" role="group" aria-label="市场筛选">
+            {(
+              [
+                ["all", "全部"],
+                ["futures", "CME 期货"],
+                ["crypto", "加密货币"],
+                ["gaps", "仅看缺口"],
+              ] as const
+            ).map(([id, label]) => (
+              <button
+                key={id}
+                type="button"
+                className={`op-pill ${filter === id ? "active" : ""}`}
+                onClick={() => setFilter(id)}
+              >
+                {label}
+              </button>
+            ))}
           </div>
-          <div className="hub-sum-divider" />
-          <div className="hub-sum-item">
-            <span className="hub-sum-label">覆盖品种</span>
-            <span className="hub-sum-value">
-              {summary.coveredSymbols} / {groups.length}
+
+          <div
+            style={{
+              display: "inline-flex",
+              alignItems: "center",
+              gap: 10,
+              fontSize: 12,
+              color: "var(--op-ink-secondary)",
+            }}
+          >
+            <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
+              <span style={{ width: 6, height: 6, borderRadius: 99, background: "var(--op-emerald)" }} />
+              原生数据
             </span>
-          </div>
-          <div className="hub-sum-divider" />
-          <div className="hub-sum-item">
-            <span className="hub-sum-label">总 K 线 / 体积</span>
-            <span className="hub-sum-value">
-              {formatBars(summary.totalBars)}{" "}
-              <span className="hub-sum-sub">{formatSize(summary.totalKb)}</span>
+            <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
+              <span style={{ width: 6, height: 6, borderRadius: 99, background: "var(--op-ink-muted)" }} />
+              可自动聚合
             </span>
-          </div>
-          <div className="hub-sum-divider" />
-          <div className="hub-sum-item">
-            <span className="hub-sum-label">数据健康度</span>
-            <span
-              className="hub-sum-value"
-              style={{ color: summary.totalGaps === 0 ? "var(--emerald)" : "var(--amber)" }}
-            >
-              {summary.totalGaps === 0 ? "100% 完整" : `${summary.totalGaps} 处缺口`}
+            <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
+              <span style={{ width: 6, height: 6, borderRadius: 99, background: "var(--op-crimson)" }} />
+              缺失
             </span>
           </div>
         </div>
-      </section>
+      </header>
 
-      {/* Main 2-Column Editorial Workspace */}
-      <div className="dc-layout">
-        {/* Left: Coverage Matrix & Gap Diagnostics */}
-        <section className="dc-main-col">
-          <div className="dc-filter-bar">
-            <div className="hub-filter-pills">
-              <button
-                type="button"
-                className={`hub-pill ${filter === "all" ? "active" : ""}`}
-                onClick={() => setFilter("all")}
-              >
-                全部品种 ({groups.length})
-              </button>
-              <button
-                type="button"
-                className={`hub-pill ${filter === "futures" ? "active" : ""}`}
-                onClick={() => setFilter("futures")}
-              >
-                CME 期货 ({groups.filter((g) => g.market_type === "futures").length})
-              </button>
-              <button
-                type="button"
-                className={`hub-pill ${filter === "crypto" ? "active" : ""}`}
-                onClick={() => setFilter("crypto")}
-              >
-                加密货币 ({groups.filter((g) => g.market_type === "crypto").length})
-              </button>
-              <button
-                type="button"
-                className={`hub-pill ${filter === "gaps" ? "active" : ""}`}
-                onClick={() => setFilter("gaps")}
-              >
-                仅看空缺 / 缺口
-              </button>
-            </div>
-
-            <div className="dc-legend">
-              <span>
-                <i className="dc-leg-dot native" /> 原生数据
-              </span>
-              <span>
-                <i className="dc-leg-dot derived" /> 可由细周期自动聚合
-              </span>
-              <span>
-                <i className="dc-leg-dot missing" /> 缺失
-              </span>
-            </div>
-          </div>
-
-          <div className="dc-group-list">
+      {/* Main Scrollable 68/32 Workspace */}
+      <div className="op-scroll">
+        <div className="op-grid-68-32" style={{ minHeight: "100%" }}>
+          {/* Left 68%: Instrument Dataset Registry & Timeframe Coverage */}
+          <div
+            className="op-pane op-pane-border-r"
+            style={{ display: "flex", flexDirection: "column", gap: 18 }}
+          >
             {filteredGroups.map((group) => {
               const byTf = new Map(group.items.map((i) => [i.timeframe, i]));
-              const groupGaps = group.items.reduce((a, b) => a + (b.gap_count ?? 0), 0);
 
               return (
-                <article key={group.symbol} className="dc-symbol-card">
-                  <div className="dc-symbol-head">
-                    <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-                      <span
-                        className={`badge mono ${
-                          group.market_type === "futures" ? "badge-futures" : "badge-crypto"
-                        }`}
-                        style={{ fontSize: 12, padding: "3px 9px" }}
-                      >
-                        {group.symbol}
+                <div
+                  key={group.symbol}
+                  style={{ borderBottom: "1px solid var(--op-border)", paddingBottom: 14 }}
+                >
+                  {/* Group Header + Timeframe Coverage Pills */}
+                  <div
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      gap: 10,
+                      marginBottom: 10,
+                      flexWrap: "wrap",
+                    }}
+                  >
+                    <div style={{ fontWeight: 600, fontSize: 14 }}>
+                      <span className="op-mono">{group.symbol}</span>
+                      <span className="op-text-muted" style={{ margin: "0 7px" }}>
+                        ·
                       </span>
-                      <span style={{ fontWeight: 600, fontSize: 14.5 }}>{group.name}</span>
+                      <span>{group.name}</span>
                     </div>
 
-                    <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-                      {group.items.length === 0 ? (
-                        <span className="dc-status-pill missing">暂无本地数据</span>
-                      ) : groupGaps > 0 ? (
-                        <span className="dc-status-pill warn">
-                          <AlertTriangle size={12} /> {groupGaps} 处时间缺口
-                        </span>
-                      ) : (
-                        <span className="dc-status-pill ok">
-                          <CheckCircle2 size={12} /> {group.items.length} 组数据完整
-                        </span>
-                      )}
-                    </div>
-                  </div>
+                    <div style={{ display: "flex", gap: 5, flexWrap: "wrap" }}>
+                      {MATRIX_TIMEFRAMES.map((tf) => {
+                        const ds = byTf.get(tf);
+                        const agg = !ds ? findAggregatableSource(group.items, tf) : null;
+                        const isTargeted = uploadSymbol === group.symbol && uploadTf === tf;
+                        const badgeClass = ds
+                          ? "op-badge-emerald op-mono"
+                          : agg
+                          ? "op-badge-neutral op-mono"
+                          : "op-badge-crimson op-mono";
 
-                  {/* Timeframe Coverage Matrix */}
-                  <div className="dc-tf-matrix mono">
-                    {MATRIX_TIMEFRAMES.map((tf) => {
-                      const ds = byTf.get(tf);
-                      const hasGaps = (ds?.gap_count ?? 0) > 0;
-                      const isTargeted = uploadSymbol === group.symbol && uploadTf === tf;
-
-                      if (ds) {
                         return (
                           <button
                             key={tf}
                             type="button"
-                            className={`dc-tf-slot ${hasGaps ? "warn" : "covered"} ${
-                              isTargeted ? "targeted" : ""
-                            }`}
+                            className={badgeClass}
+                            style={{
+                              cursor: "pointer",
+                              outline: isTargeted ? "1px solid var(--op-ink-primary)" : "none",
+                            }}
                             onClick={() => pickTarget(group.symbol, group.market_type, tf)}
-                            title={`${ds.filename} · ${ds.bars.toLocaleString()} Bars · ${ds.start} → ${ds.end}`}
+                            title={
+                              ds
+                                ? `原生 ${tf} · ${ds.bars.toLocaleString()} 行`
+                                : agg
+                                ? `可由 ${agg.timeframe} 自动聚合为 ${tf}`
+                                : `缺失 ${tf} · 点击自动填入右侧导入表单`
+                            }
                           >
-                            <span className="dc-tf-name">{tf}</span>
-                            <span className="dc-tf-bars">
-                              {formatBars(ds.bars)} {hasGaps ? "⚠" : "✓"}
-                            </span>
-                            <span className="dc-tf-span">
-                              {formatShortRange(ds.start, ds.end)}
-                            </span>
+                            {tf}
                           </button>
-                        );
-                      }
-
-                      const aggSource = findAggregatableSource(group.items, tf);
-                      if (aggSource) {
-                        return (
-                          <button
-                            key={tf}
-                            type="button"
-                            className={`dc-tf-slot derived ${isTargeted ? "targeted" : ""}`}
-                            onClick={() => pickTarget(group.symbol, group.market_type, tf)}
-                            title={`回测时将自动由本地 ${aggSource.timeframe} 数据聚合成 ${tf}（${aggSource.start} → ${aggSource.end}）；点击也可单独导入原生 ${tf} 数据`}
-                          >
-                            <span className="dc-tf-name">{tf}</span>
-                            <span className="dc-tf-bars">↗ 由 {aggSource.timeframe} 聚合</span>
-                            <span className="dc-tf-span">
-                              {formatShortRange(aggSource.start, aggSource.end)}
-                            </span>
-                          </button>
-                        );
-                      }
-
-                      return (
-                        <button
-                          key={tf}
-                          type="button"
-                          className={`dc-tf-slot empty ${isTargeted ? "targeted" : ""}`}
-                          onClick={() => pickTarget(group.symbol, group.market_type, tf)}
-                          title={`空缺：点击为 ${group.symbol} 导入 ${tf} 行情`}
-                        >
-                          <span className="dc-tf-name">{tf}</span>
-                          <span className="dc-tf-bars">
-                            <Plus size={10} /> 缺失
-                          </span>
-                        </button>
-                      );
-                    })}
-                  </div>
-
-                  {/* Detailed Dataset Rows */}
-                  {group.items.length > 0 && (
-                    <div className="dc-rows">
-                      {group.items.map((d) => {
-                        const gapCount = d.gap_count ?? 0;
-                        const isExpanded = !!expandedGaps[d.filename];
-                        const spanLabel = formatSpanLabel(d.start, d.end);
-                        return (
-                          <div key={d.filename} className="dc-row-wrap">
-                            <div className="dc-row mono">
-                              <span className="dc-row-tf">
-                                {d.timeframe}
-                                {d.data_level === "MBO" && (
-                                  <span
-                                    className="oos-mode-pill"
-                                    style={{
-                                      marginLeft: 5,
-                                      fontSize: 9.5,
-                                      padding: "1px 5px",
-                                      background: "rgba(245,158,11,0.16)",
-                                      color: "#f59e0b",
-                                      border: "1px solid rgba(245,158,11,0.38)",
-                                    }}
-                                    title={`Level 3 MBO 逐笔订单流编译特征（${d.l2_columns || 14} 维订单流特征列：OFI/Delta/撤单率/盘口价）`}
-                                  >
-                                    MBO·L3
-                                  </span>
-                                )}
-                                {d.data_level === "L2" && (
-                                  <span
-                                    className="oos-mode-pill oos"
-                                    style={{ marginLeft: 5, fontSize: 9.5, padding: "1px 5px" }}
-                                    title={`Level 2 盘口深度数据（${d.l2_depth || 1} 档，${d.l2_columns || 0} 个盘口列）`}
-                                  >
-                                    L2{d.l2_depth ? `·${d.l2_depth}档` : ""}
-                                  </span>
-                                )}
-                                {d.data_level === "OPT" && (
-                                  <span
-                                    className="oos-mode-pill"
-                                    style={{
-                                      marginLeft: 5,
-                                      fontSize: 9.5,
-                                      padding: "1px 5px",
-                                      background: "rgba(168,85,247,0.16)",
-                                      color: "#c084fc",
-                                      border: "1px solid rgba(168,85,247,0.38)",
-                                    }}
-                                    title={`期权微结构雷达数据（${d.l2_columns || 0} 个期权特征列：ATM IV / 期限结构 / RR25 / Gamma Wall）`}
-                                  >
-                                    OPT
-                                  </span>
-                                )}
-                              </span>
-                              <div className="dc-row-range-highlight">
-                                <CalendarRange
-                                  size={13}
-                                  className="text-emerald"
-                                  style={{ flexShrink: 0 }}
-                                />
-                                <span className="dc-range-dates">
-                                  {d.start.slice(0, 16)}{" "}
-                                  <span className="text-muted">→</span>{" "}
-                                  {d.end.slice(0, 16)}
-                                </span>
-                                {spanLabel && (
-                                  <span className="dc-span-badge">{spanLabel}</span>
-                                )}
-                              </div>
-                              <span className="dc-row-bars text-muted">
-                                {d.bars.toLocaleString()} bars · {formatSize(d.size_kb)}
-                              </span>
-                              <div className="dc-row-actions">
-                                {gapCount === 0 ? (
-                                  <span className="dc-gap-tag ok">完整 100%</span>
-                                ) : (
-                                  <button
-                                    type="button"
-                                    className="dc-gap-tag warn"
-                                    onClick={() =>
-                                      setExpandedGaps((prev) => ({
-                                        ...prev,
-                                        [d.filename]: !prev[d.filename],
-                                      }))
-                                    }
-                                  >
-                                    缺口 {gapCount} 处 (最大 {d.largest_gap}) ·{" "}
-                                    {d.completeness_pct}%{" "}
-                                    {isExpanded ? (
-                                      <ChevronUp size={12} />
-                                    ) : (
-                                      <ChevronDown size={12} />
-                                    )}
-                                  </button>
-                                )}
-                                <button
-                                  type="button"
-                                  className="btn-ghost"
-                                  onClick={() => handleDelete(d)}
-                                  title={`删除 ${d.filename}`}
-                                  style={{ padding: 4 }}
-                                >
-                                  <Trash2 size={13} />
-                                </button>
-                              </div>
-                            </div>
-
-                            <CoverageTimelineBar dataset={d} />
-
-                            {isExpanded && d.top_gaps && d.top_gaps.length > 0 && (
-                              <div className="dc-gap-detail mono">
-                                <div className="text-muted" style={{ marginBottom: 4 }}>
-                                  前 {d.top_gaps.length} 处最大空缺（估算共缺失{" "}
-                                  {(d.missing_bars ?? 0).toLocaleString()} 根 K 线）：
-                                </div>
-                                {d.top_gaps.map((g, i) => (
-                                  <div key={i} className="dc-gap-line">
-                                    • {g.start} → {g.end}（空缺 {g.duration}）
-                                  </div>
-                                ))}
-                              </div>
-                            )}
-                          </div>
                         );
                       })}
                     </div>
+                  </div>
+
+                  {/* Dataset Rows Table */}
+                  {group.items.length === 0 ? (
+                    <div className="op-text-muted" style={{ fontSize: 12.5, padding: "6px 2px" }}>
+                      暂无本地行情数据 — 点击上方周期标签可在右侧快速导入
+                    </div>
+                  ) : (
+                    <table className="op-table">
+                      <tbody>
+                        {group.items.map((d) => {
+                          const gapCount = d.gap_count ?? 0;
+                          const isExpanded = !!expandedGaps[d.filename];
+                          return (
+                            <React.Fragment key={d.filename}>
+                              <tr>
+                                <td className="op-mono" style={{ width: 148 }}>
+                                  <span style={{ color: "var(--op-ink-primary)", fontWeight: 500 }}>
+                                    {d.timeframe}
+                                  </span>
+                                  <span className="op-text-muted"> · </span>
+                                  <span className="op-text-secondary">{formatTierLabel(d)}</span>
+                                </td>
+                                <td className="num op-mono">{formatBars(d.bars)}</td>
+                                <td className="num op-mono op-text-secondary">{formatSize(d.size_kb)}</td>
+                                <td className="op-mono op-text-muted" style={{ fontSize: 12 }}>
+                                  {d.start.slice(0, 10)} → {d.end.slice(0, 10)}
+                                </td>
+                                <td style={{ width: 96 }}>
+                                  <InlineGapBar dataset={d} />
+                                </td>
+                                <td className="num" style={{ width: 112 }}>
+                                  {gapCount === 0 ? (
+                                    <span className="op-badge-emerald op-mono">0 缺口</span>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      className="op-badge-crimson op-mono"
+                                      style={{ cursor: "pointer", gap: 4 }}
+                                      onClick={() =>
+                                        setExpandedGaps((prev) => ({
+                                          ...prev,
+                                          [d.filename]: !prev[d.filename],
+                                        }))
+                                      }
+                                    >
+                                      {gapCount} 缺口
+                                      {isExpanded ? <ChevronUp size={11} /> : <ChevronDown size={11} />}
+                                    </button>
+                                  )}
+                                </td>
+                                <td className="num" style={{ width: 34 }}>
+                                  <button
+                                    type="button"
+                                    className="op-icon-btn"
+                                    onClick={() => void handleDelete(d)}
+                                    title={`删除 ${d.filename}`}
+                                    aria-label={`删除 ${d.filename}`}
+                                  >
+                                    <Trash2 size={13} />
+                                  </button>
+                                </td>
+                              </tr>
+
+                              {isExpanded && d.top_gaps && d.top_gaps.length > 0 && (
+                                <tr>
+                                  <td colSpan={7} style={{ paddingTop: 4, paddingBottom: 10 }}>
+                                    <div className="op-subcard op-mono" style={{ fontSize: 12 }}>
+                                      <div className="op-text-muted" style={{ marginBottom: 4 }}>
+                                        前 {d.top_gaps.length} 处最大空缺（估算缺失{" "}
+                                        {(d.missing_bars ?? 0).toLocaleString()} 根 K 线 · 完整度{" "}
+                                        {d.completeness_pct}%）：
+                                      </div>
+                                      {d.top_gaps.map((g, idx) => (
+                                        <div key={idx} className="op-text-secondary">
+                                          • {g.start} → {g.end}（空缺 {g.duration}）
+                                        </div>
+                                      ))}
+                                    </div>
+                                  </td>
+                                </tr>
+                              )}
+                            </React.Fragment>
+                          );
+                        })}
+                      </tbody>
+                    </table>
                   )}
-                </article>
+                </div>
               );
             })}
           </div>
-        </section>
 
-        {/* Right: Sticky Upload & Sync Workbench */}
-        <aside className="dc-side-col">
-          <div className="dc-action-card">
-            <div className="dc-action-tabs">
-              <button
-                type="button"
-                className={`dc-atab ${actionTab === "upload" ? "active" : ""}`}
-                onClick={() => {
-                  setActionTab("upload");
-                  setError(null);
-                  setNotice(null);
-                }}
-              >
-                <Upload size={13} /> 分包上传
-              </button>
-              <button
-                type="button"
-                className={`dc-atab ${actionTab === "local" ? "active" : ""}`}
-                onClick={() => {
-                  setActionTab("local");
-                  setError(null);
-                  setNotice(null);
-                }}
-              >
-                <FolderOpen size={13} /> 本地直读
-              </button>
-              <button
-                type="button"
-                className={`dc-atab ${actionTab === "binance" ? "active" : ""}`}
-                onClick={() => {
-                  setActionTab("binance");
-                  setError(null);
-                  setNotice(null);
-                }}
-              >
-                <CloudDownload size={13} /> Binance
-              </button>
+          {/* Right 32%: Multi-Source Ingest Panel */}
+          <aside
+            className="op-pane"
+            style={{
+              display: "flex",
+              flexDirection: "column",
+              justifyContent: "space-between",
+              gap: 18,
+            }}
+          >
+            <div>
+              {/* Frameless Underline Tabs */}
+              <div className="op-tabs" style={{ padding: 0, marginBottom: 14 }} role="tablist">
+                {(
+                  [
+                    ["local", "本地 MBO 目录"],
+                    ["upload", "分片上传"],
+                    ["binance", "Binance 同步"],
+                  ] as const
+                ).map(([id, label]) => (
+                  <button
+                    key={id}
+                    type="button"
+                    role="tab"
+                    aria-selected={actionTab === id}
+                    className={`op-tab ${actionTab === id ? "active" : ""}`}
+                    onClick={() => {
+                      setActionTab(id);
+                      setError(null);
+                      setNotice(null);
+                    }}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+
+              {error && (
+                <div
+                  className="op-subcard op-text-crimson"
+                  style={{
+                    marginBottom: 12,
+                    borderColor: "rgba(225, 91, 100, 0.35)",
+                    background: "var(--op-crimson-wash)",
+                    fontSize: 12.5,
+                  }}
+                >
+                  {error}
+                </div>
+              )}
+
+              {notice && (
+                <div
+                  className="op-subcard op-text-emerald"
+                  style={{
+                    marginBottom: 12,
+                    borderColor: "var(--op-emerald-ring)",
+                    background: "var(--op-emerald-wash)",
+                    fontSize: 12.5,
+                  }}
+                >
+                  {notice}
+                </div>
+              )}
+
+              {actionTab === "local" ? (
+                <form
+                  onSubmit={handleLocalImport}
+                  style={{ display: "flex", flexDirection: "column", gap: 12 }}
+                >
+                  <p className="op-text-secondary" style={{ fontSize: 12.5, lineHeight: 1.55 }}>
+                    面向 Databento GLBX.MDP3 本地目录的零拷贝流式编译引擎，跳过浏览器上传直接生成 PIT 因果隔离 Parquet 分区。
+                  </p>
+
+                  <div>
+                    <label className="op-field-label" htmlFor="dc-local-path">
+                      本地目录或文件路径
+                    </label>
+                    <input
+                      id="dc-local-path"
+                      type="text"
+                      value={localPath}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setLocalPath(val);
+                        const hint = inferFromFilename(val.split(/[\\/]/).pop() || "");
+                        if (hint.symbol) setUploadSymbol(hint.symbol);
+                        if (hint.tf) setUploadTf(hint.tf);
+                      }}
+                      placeholder="D:\databento\GLBX-MDP3-NQ\"
+                      className="op-input op-mono"
+                    />
+                  </div>
+
+                  <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+                    <div>
+                      <label className="op-field-label" htmlFor="dc-local-sym">
+                        目标品种
+                      </label>
+                      <input
+                        id="dc-local-sym"
+                        value={uploadSymbol}
+                        onChange={(e) => setUploadSymbol(e.target.value.toUpperCase())}
+                        placeholder="NQ / ES / GC"
+                        className="op-input op-mono"
+                      />
+                    </div>
+                    <div>
+                      <label className="op-field-label" htmlFor="dc-local-tf">
+                        输出周期
+                      </label>
+                      <select
+                        id="dc-local-tf"
+                        value={uploadTf}
+                        onChange={(e) => setUploadTf(e.target.value)}
+                        className="op-input op-mono"
+                      >
+                        {ALL_UPLOAD_TFS.map((tf) => (
+                          <option key={tf} value={tf}>
+                            {tf}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+
+                  <div>
+                    <span className="op-field-label">入库模式</span>
+                    <div
+                      className="op-pill-group"
+                      style={{ width: "100%", display: "grid", gridTemplateColumns: "1fr 1fr" }}
+                    >
+                      <button
+                        type="button"
+                        className={`op-pill ${mergeMode === "merge" ? "active" : ""}`}
+                        onClick={() => setMergeMode("merge")}
+                      >
+                        追加合并（按日拼接）
+                      </button>
+                      <button
+                        type="button"
+                        className={`op-pill ${mergeMode === "replace" ? "active" : ""}`}
+                        onClick={() => setMergeMode("replace")}
+                      >
+                        覆盖替换
+                      </button>
+                    </div>
+                  </div>
+
+                  {uploading && uploadProgress && (
+                    <div className="op-subcard op-mono" style={{ display: "flex", flexDirection: "column", gap: 6, fontSize: 12 }}>
+                      <div style={{ display: "flex", justifyContent: "space-between" }}>
+                        <span>
+                          {uploadProgress.totalFiles && uploadProgress.totalFiles > 1
+                            ? `[${uploadProgress.fileIndex}/${uploadProgress.totalFiles}] `
+                            : ""}
+                          直读编译 {uploadProgress.currentFile || ""}
+                        </span>
+                        <span className="op-text-emerald">{uploadProgress.percent}%</span>
+                      </div>
+                      <div style={{ height: 5, borderRadius: 99, background: "var(--op-canvas)", overflow: "hidden" }}>
+                        <div
+                          style={{
+                            height: "100%",
+                            width: `${uploadProgress.percent}%`,
+                            background: "var(--op-emerald)",
+                            transition: "width 180ms ease",
+                          }}
+                        />
+                      </div>
+                      <div className="op-text-muted" style={{ fontSize: 11.5 }}>
+                        已处理 {((uploadProgress.rowsProcessed ?? 0) / 1e6).toFixed(2)}M
+                        {uploadProgress.totalRows ? ` / ${(uploadProgress.totalRows / 1e6).toFixed(2)}M` : ""} 行
+                        {uploadProgress.rowsPerSec
+                          ? ` · ${(uploadProgress.rowsPerSec / 1e6).toFixed(2)}M 行/秒`
+                          : ""}
+                      </div>
+                    </div>
+                  )}
+
+                  <button
+                    type="submit"
+                    className="op-btn-primary"
+                    style={{ width: "100%", marginTop: 4 }}
+                    disabled={uploading || !localPath.trim()}
+                  >
+                    <FolderOpen size={14} />
+                    <span>
+                      {uploading
+                        ? `流式编译中 (${uploadProgress?.percent ?? 0}%)...`
+                        : "开始流式编译入库"}
+                    </span>
+                  </button>
+                </form>
+              ) : actionTab === "upload" ? (
+                <form
+                  onSubmit={handleUpload}
+                  style={{ display: "flex", flexDirection: "column", gap: 12 }}
+                >
+                  <div
+                    role="button"
+                    tabIndex={0}
+                    onDragOver={(e) => {
+                      e.preventDefault();
+                      setDragging(true);
+                    }}
+                    onDragLeave={() => setDragging(false)}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      setDragging(false);
+                      handleFilesChosen(e.dataTransfer.files);
+                    }}
+                    onClick={() => fileInputRef.current?.click()}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") fileInputRef.current?.click();
+                    }}
+                    className="op-subcard"
+                    style={{
+                      textAlign: "center",
+                      padding: "22px 14px",
+                      borderStyle: "dashed",
+                      borderColor: dragging
+                        ? "var(--op-emerald)"
+                        : uploadFiles.length > 0
+                        ? "var(--op-emerald-ring)"
+                        : "var(--op-border-strong)",
+                      cursor: "pointer",
+                      display: "flex",
+                      flexDirection: "column",
+                      alignItems: "center",
+                      gap: 6,
+                    }}
+                  >
+                    <input
+                      ref={fileInputRef}
+                      type="file"
+                      multiple
+                      accept=".csv,.csv.gz,.gz,.parquet"
+                      style={{ display: "none" }}
+                      onChange={(e) => handleFilesChosen(e.target.files)}
+                    />
+                    <FileSpreadsheet
+                      size={22}
+                      className={uploadFiles.length > 0 ? "op-text-emerald" : "op-text-muted"}
+                    />
+                    {uploadFiles.length > 0 ? (
+                      <>
+                        <div className="op-mono" style={{ fontSize: 12.5, fontWeight: 600 }}>
+                          {uploadFiles.length === 1
+                            ? uploadFiles[0].name
+                            : `已选 ${uploadFiles.length} 个文件（${uploadFiles[0].name} 等）`}
+                        </div>
+                        <div className="op-mono op-text-muted" style={{ fontSize: 11.5 }}>
+                          {(uploadFiles.reduce((a, f) => a + f.size, 0) / (1024 * 1024)).toFixed(1)} MB ·
+                          16MB×4 并发直传 · 点击更换
+                        </div>
+                      </>
+                    ) : (
+                      <>
+                        <div style={{ fontSize: 13, fontWeight: 600 }}>
+                          拖入或选择 .parquet / .csv.gz 文件
+                        </div>
+                        <div className="op-text-muted" style={{ fontSize: 12 }}>
+                          支持 16MB×4 并发分片直传与自动品种周期识别
+                        </div>
+                      </>
+                    )}
+                  </div>
+
+                  <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+                    <div>
+                      <label className="op-field-label" htmlFor="dc-up-sym">
+                        标的代码
+                      </label>
+                      <input
+                        id="dc-up-sym"
+                        value={uploadSymbol}
+                        onChange={(e) => setUploadSymbol(e.target.value.toUpperCase())}
+                        placeholder="ES / NQ / GC"
+                        className="op-input op-mono"
+                      />
+                    </div>
+                    <div>
+                      <label className="op-field-label" htmlFor="dc-up-tf">
+                        K 线周期
+                      </label>
+                      <select
+                        id="dc-up-tf"
+                        value={uploadTf}
+                        onChange={(e) => setUploadTf(e.target.value)}
+                        className="op-input op-mono"
+                      >
+                        {ALL_UPLOAD_TFS.map((tf) => (
+                          <option key={tf} value={tf}>
+                            {tf}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+
+                  <div>
+                    <span className="op-field-label">入库模式</span>
+                    <div
+                      className="op-pill-group"
+                      style={{ width: "100%", display: "grid", gridTemplateColumns: "1fr 1fr" }}
+                    >
+                      <button
+                        type="button"
+                        className={`op-pill ${mergeMode === "merge" ? "active" : ""}`}
+                        onClick={() => setMergeMode("merge")}
+                      >
+                        追加合并
+                      </button>
+                      <button
+                        type="button"
+                        className={`op-pill ${mergeMode === "replace" ? "active" : ""}`}
+                        onClick={() => setMergeMode("replace")}
+                      >
+                        覆盖替换
+                      </button>
+                    </div>
+                  </div>
+
+                  {uploading && uploadProgress && (
+                    <div className="op-subcard op-mono" style={{ display: "flex", flexDirection: "column", gap: 6, fontSize: 12 }}>
+                      <div style={{ display: "flex", justifyContent: "space-between" }}>
+                        <span>
+                          {uploadProgress.phase === "uploading"
+                            ? `分片直传 ${uploadProgress.chunkIndex}/${uploadProgress.totalChunks}`
+                            : "流式编译 MBO/Parquet..."}
+                        </span>
+                        <span className="op-text-emerald">{uploadProgress.percent}%</span>
+                      </div>
+                      <div style={{ height: 5, borderRadius: 99, background: "var(--op-canvas)", overflow: "hidden" }}>
+                        <div
+                          style={{
+                            height: "100%",
+                            width: `${uploadProgress.percent}%`,
+                            background: "var(--op-emerald)",
+                            transition: "width 180ms ease",
+                          }}
+                        />
+                      </div>
+                    </div>
+                  )}
+
+                  <button
+                    type="submit"
+                    className="op-btn-primary"
+                    style={{ width: "100%" }}
+                    disabled={uploading || uploadFiles.length === 0}
+                  >
+                    <Upload size={14} />
+                    <span>
+                      {uploading
+                        ? `处理中 (${uploadProgress?.percent ?? 0}%)...`
+                        : uploadFiles.length > 0
+                        ? `导入 ${uploadFiles.length} 个文件至 ${uploadSymbol} (${uploadTf})`
+                        : `导入至 ${uploadSymbol} (${uploadTf})`}
+                    </span>
+                  </button>
+                </form>
+              ) : (
+                <form
+                  onSubmit={handleSync}
+                  style={{ display: "flex", flexDirection: "column", gap: 12 }}
+                >
+                  <p className="op-text-secondary" style={{ fontSize: 12.5, lineHeight: 1.55 }}>
+                    通过 Binance 公开 REST API 直接拉取最新永续/现货 K 线并存入本地 Parquet 仓库，无需 API Key。
+                  </p>
+
+                  <div>
+                    <label className="op-field-label" htmlFor="dc-bin-sym">
+                      Binance 交易对
+                    </label>
+                    <input
+                      id="dc-bin-sym"
+                      value={syncSymbol}
+                      onChange={(e) => setSyncSymbol(e.target.value.toUpperCase())}
+                      placeholder="BTCUSDT / ETHUSDT / SOLUSDT"
+                      className="op-input op-mono"
+                    />
+                  </div>
+
+                  <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+                    <div>
+                      <label className="op-field-label" htmlFor="dc-bin-tf">
+                        K 线周期
+                      </label>
+                      <select
+                        id="dc-bin-tf"
+                        value={syncTf}
+                        onChange={(e) => setSyncTf(e.target.value)}
+                        className="op-input op-mono"
+                      >
+                        {BINANCE_TFS.map((tf) => (
+                          <option key={tf} value={tf}>
+                            {tf}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="op-field-label" htmlFor="dc-bin-limit">
+                        拉取根数
+                      </label>
+                      <input
+                        id="dc-bin-limit"
+                        type="number"
+                        min="100"
+                        max="1000"
+                        step="100"
+                        value={syncLimit}
+                        onChange={(e) => setSyncLimit(e.target.value)}
+                        className="op-input op-mono"
+                      />
+                    </div>
+                  </div>
+
+                  <button
+                    type="submit"
+                    className="op-btn-primary"
+                    style={{ width: "100%", marginTop: 4 }}
+                    disabled={syncing}
+                  >
+                    <RefreshCw size={14} className={syncing ? "spin" : ""} />
+                    <span>{syncing ? "正在拉取..." : `同步 ${syncSymbol} (${syncTf})`}</span>
+                  </button>
+                </form>
+              )}
             </div>
 
-            {error && <div className="error-banner">{error}</div>}
-            {notice && (
-              <div
-                style={{
-                  background: "var(--emerald-dim)",
-                  border: "1px solid rgba(16,185,129,0.35)",
-                  color: "var(--emerald)",
-                  borderRadius: "var(--radius-sm)",
-                  padding: "9px 12px",
-                  fontSize: 12.5,
-                }}
-              >
-                {notice}
+            {/* Bottom Live Telemetry Summary Card */}
+            <div className="op-subcard op-mono" style={{ fontSize: 12 }}>
+              <div className="op-section-kicker" style={{ marginBottom: 8 }}>
+                <span>本地行情库概览</span>
+                <span>GLBX.MDP3</span>
               </div>
-            )}
-
-            {actionTab === "upload" ? (
-              <form onSubmit={handleUpload} className="dc-form">
-                <div
-                  className={`dc-dropzone ${dragging ? "dragging" : ""} ${
-                    uploadFiles.length > 0 ? "has-file" : ""
-                  }`}
-                  onDragOver={(e) => {
-                    e.preventDefault();
-                    setDragging(true);
-                  }}
-                  onDragLeave={() => setDragging(false)}
-                  onDrop={(e) => {
-                    e.preventDefault();
-                    setDragging(false);
-                    handleFilesChosen(e.dataTransfer.files);
-                  }}
-                  onClick={() => fileInputRef.current?.click()}
-                >
-                  <input
-                    ref={fileInputRef}
-                    type="file"
-                    multiple
-                    accept=".csv,.csv.gz,.gz,.parquet"
-                    style={{ display: "none" }}
-                    onChange={(e) => handleFilesChosen(e.target.files)}
-                  />
-                  <FileSpreadsheet
-                    size={24}
-                    className={uploadFiles.length > 0 ? "text-emerald" : "text-muted"}
-                  />
-                  {uploadFiles.length > 0 ? (
-                    <>
-                      <div className="mono" style={{ fontSize: 12.5, fontWeight: 600 }}>
-                        {uploadFiles.length === 1
-                          ? uploadFiles[0].name
-                          : `已选 ${uploadFiles.length} 个文件（${uploadFiles[0].name} 等）`}
-                      </div>
-                      <div className="mono text-muted" style={{ fontSize: 11.5 }}>
-                        {(
-                          uploadFiles.reduce((a, f) => a + f.size, 0) /
-                          (1024 * 1024)
-                        ).toFixed(1)}{" "}
-                        MB · 16MB×4 并发直传 · 点击更换
-                      </div>
-                    </>
-                  ) : (
-                    <>
-                      <div style={{ fontSize: 13, fontWeight: 600 }}>
-                        拖入或选择单个/多个 CSV / Parquet 文件
-                      </div>
-                      <div className="text-muted" style={{ fontSize: 11.5 }}>
-                        支持 4GB+/天 多日 MBO 16MB×4 并发直传；超大文件建议用「本地直读」零拷贝
-                      </div>
-                    </>
-                  )}
-                </div>
-
-                <div className="form-grid">
-                  <div className="field">
-                    <label>标的代码</label>
-                    <input
-                      value={uploadSymbol}
-                      onChange={(e) => setUploadSymbol(e.target.value.toUpperCase())}
-                      placeholder="ES / NQ / GC"
-                    />
-                  </div>
-                  <div className="field">
-                    <label>K 线周期</label>
-                    <select value={uploadTf} onChange={(e) => setUploadTf(e.target.value)}>
-                      {ALL_UPLOAD_TFS.map((tf) => (
-                        <option key={tf} value={tf}>
-                          {tf}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                </div>
-
-                <div className="field">
-                  <label>入库模式（多日 MBO 推荐追加合并）</label>
-                  <div style={{ display: "flex", gap: 6 }}>
-                    <button
-                      type="button"
-                      className={`hub-pill ${mergeMode === "merge" ? "active" : ""}`}
-                      style={{ flex: 1, justifyContent: "center" }}
-                      onClick={() => setMergeMode("merge")}
-                    >
-                      追加合并（按日拼接）
-                    </button>
-                    <button
-                      type="button"
-                      className={`hub-pill ${mergeMode === "replace" ? "active" : ""}`}
-                      style={{ flex: 1, justifyContent: "center" }}
-                      onClick={() => setMergeMode("replace")}
-                    >
-                      覆盖替换
-                    </button>
-                  </div>
-                </div>
-
-                {uploading && uploadProgress && (
-                  <div
-                    style={{
-                      background: "rgba(16,185,129,0.06)",
-                      border: "1px solid rgba(16,185,129,0.22)",
-                      borderRadius: "var(--radius-sm)",
-                      padding: "10px 12px",
-                      display: "flex",
-                      flexDirection: "column",
-                      gap: 6,
-                    }}
-                  >
-                    <div
-                      className="mono"
-                      style={{
-                        display: "flex",
-                        justifyContent: "space-between",
-                        fontSize: 11.5,
-                        color: "var(--text-primary)",
-                      }}
-                    >
-                      <span>
-                        {uploadProgress.totalFiles && uploadProgress.totalFiles > 1
-                          ? `[${uploadProgress.fileIndex}/${uploadProgress.totalFiles}] `
-                          : ""}
-                        {uploadProgress.phase === "uploading"
-                          ? `分片直传 · ${uploadProgress.chunkIndex}/${uploadProgress.totalChunks} 片`
-                          : "流式编译 MBO/Parquet..."}
-                      </span>
-                      <span className="text-emerald" style={{ fontWeight: 600 }}>
-                        {uploadProgress.percent}%
-                      </span>
-                    </div>
-                    <div
-                      style={{
-                        height: 5,
-                        borderRadius: 99,
-                        background: "rgba(255,255,255,0.08)",
-                        overflow: "hidden",
-                      }}
-                    >
-                      <div
-                        style={{
-                          height: "100%",
-                          width: `${uploadProgress.percent}%`,
-                          background:
-                            uploadProgress.phase === "compiling"
-                              ? "linear-gradient(90deg, #10b981, #f59e0b)"
-                              : "var(--emerald)",
-                          transition: "width 0.18s ease",
-                        }}
-                      />
-                    </div>
-                    <div className="mono text-muted" style={{ fontSize: 11 }}>
-                      {uploadProgress.phase === "uploading" ? (
-                        <>
-                          {(uploadProgress.uploadedBytes / (1024 * 1024)).toFixed(1)} /{" "}
-                          {(uploadProgress.totalBytes / (1024 * 1024)).toFixed(1)} MB
-                          {uploadProgress.speedMbps
-                            ? ` · ${uploadProgress.speedMbps.toFixed(1)} MB/s`
-                            : ""}
-                        </>
-                      ) : (
-                        <>
-                          已处理 {((uploadProgress.rowsProcessed ?? 0) / 1e6).toFixed(2)}M
-                          {uploadProgress.totalRows
-                            ? ` / ${(uploadProgress.totalRows / 1e6).toFixed(2)}M`
-                            : ""}{" "}
-                          行
-                          {uploadProgress.rowsPerSec
-                            ? ` · ${(uploadProgress.rowsPerSec / 1e6).toFixed(2)}M 行/秒`
-                            : ""}
-                          {uploadProgress.barsCompiled
-                            ? ` · ${uploadProgress.barsCompiled.toLocaleString()} K线`
-                            : ""}
-                        </>
-                      )}
-                    </div>
-                  </div>
-                )}
-
-                <button
-                  type="submit"
-                  className="btn-primary"
-                  disabled={uploading || uploadFiles.length === 0}
-                >
-                  <Upload size={14} />{" "}
-                  {uploading
-                    ? uploadProgress?.phase === "compiling"
-                      ? `流式编译中 (${uploadProgress.percent}%)...`
-                      : `并发分片直传 (${uploadProgress?.percent ?? 0}%)...`
-                    : uploadFiles.length > 0
-                    ? `导入 ${uploadFiles.length} 个文件至 ${uploadSymbol} (${uploadTf})`
-                    : `请先选择文件以导入 ${uploadSymbol} (${uploadTf})`}
-                </button>
-
-                <div className="dc-form-hint">
-                  自动识别：L1 OHLCV、L2 盘口（<code>bid_px_00..09</code>）、L3 MBO 逐笔订单流（
-                  <code>action/side/price/size</code>），恒定 ~200MB 内存流式编译。
-                </div>
-              </form>
-            ) : actionTab === "local" ? (
-              <form onSubmit={handleLocalImport} className="dc-form">
-                <div className="field">
-                  <label>本机文件或文件夹路径（零拷贝直读，推荐 4GB+/天 MBO）</label>
-                  <input
-                    value={localPath}
-                    onChange={(e) => {
-                      const val = e.target.value;
-                      setLocalPath(val);
-                      const hint = inferFromFilename(val.split(/[\\/]/).pop() || "");
-                      if (hint.symbol) setUploadSymbol(hint.symbol);
-                      if (hint.tf) setUploadTf(hint.tf);
-                    }}
-                    placeholder="D:\data\nq-mbo-2025-04-07-week.parquet 或整个目录"
-                    className="mono"
-                    style={{ fontSize: 12 }}
-                  />
-                </div>
-
-                <div className="form-grid">
-                  <div className="field">
-                    <label>标的代码</label>
-                    <input
-                      value={uploadSymbol}
-                      onChange={(e) => setUploadSymbol(e.target.value.toUpperCase())}
-                      placeholder="NQ / ES / GC"
-                    />
-                  </div>
-                  <div className="field">
-                    <label>编译目标周期</label>
-                    <select value={uploadTf} onChange={(e) => setUploadTf(e.target.value)}>
-                      {ALL_UPLOAD_TFS.map((tf) => (
-                        <option key={tf} value={tf}>
-                          {tf}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                </div>
-
-                <div className="field">
-                  <label>入库模式</label>
-                  <div style={{ display: "flex", gap: 6 }}>
-                    <button
-                      type="button"
-                      className={`hub-pill ${mergeMode === "merge" ? "active" : ""}`}
-                      style={{ flex: 1, justifyContent: "center" }}
-                      onClick={() => setMergeMode("merge")}
-                    >
-                      追加合并（按日拼接）
-                    </button>
-                    <button
-                      type="button"
-                      className={`hub-pill ${mergeMode === "replace" ? "active" : ""}`}
-                      style={{ flex: 1, justifyContent: "center" }}
-                      onClick={() => setMergeMode("replace")}
-                    >
-                      覆盖替换
-                    </button>
-                  </div>
-                </div>
-
-                {uploading && uploadProgress && (
-                  <div
-                    style={{
-                      background: "rgba(245,158,11,0.07)",
-                      border: "1px solid rgba(245,158,11,0.28)",
-                      borderRadius: "var(--radius-sm)",
-                      padding: "10px 12px",
-                      display: "flex",
-                      flexDirection: "column",
-                      gap: 6,
-                    }}
-                  >
-                    <div
-                      className="mono"
-                      style={{
-                        display: "flex",
-                        justifyContent: "space-between",
-                        fontSize: 11.5,
-                        color: "var(--text-primary)",
-                      }}
-                    >
-                      <span>
-                        {uploadProgress.totalFiles && uploadProgress.totalFiles > 1
-                          ? `[${uploadProgress.fileIndex}/${uploadProgress.totalFiles}] `
-                          : ""}
-                        直读编译 {uploadProgress.currentFile || ""}
-                      </span>
-                      <span style={{ color: "#f59e0b", fontWeight: 600 }}>
-                        {uploadProgress.percent}%
-                      </span>
-                    </div>
-                    <div
-                      style={{
-                        height: 5,
-                        borderRadius: 99,
-                        background: "rgba(255,255,255,0.08)",
-                        overflow: "hidden",
-                      }}
-                    >
-                      <div
-                        style={{
-                          height: "100%",
-                          width: `${uploadProgress.percent}%`,
-                          background: "linear-gradient(90deg, #10b981, #f59e0b)",
-                          transition: "width 0.18s ease",
-                        }}
-                      />
-                    </div>
-                    <div className="mono text-muted" style={{ fontSize: 11 }}>
-                      已处理 {((uploadProgress.rowsProcessed ?? 0) / 1e6).toFixed(2)}M
-                      {uploadProgress.totalRows
-                        ? ` / ${(uploadProgress.totalRows / 1e6).toFixed(2)}M`
-                        : ""}{" "}
-                      行
-                      {uploadProgress.rowsPerSec
-                        ? ` · ${(uploadProgress.rowsPerSec / 1e6).toFixed(2)}M 行/秒`
-                        : ""}
-                    </div>
-                  </div>
-                )}
-
-                <button
-                  type="submit"
-                  className="btn-primary"
-                  disabled={uploading || !localPath.trim()}
-                >
-                  <FolderOpen size={14} />{" "}
-                  {uploading
-                    ? `流式直读编译中 (${uploadProgress?.percent ?? 0}%)...`
-                    : `零拷贝直读导入 ${uploadSymbol} (${uploadTf})`}
-                </button>
-
-                <div className="dc-form-hint">
-                  跳过浏览器上传，后端直接从磁盘流式读取 4GB~100GB 原始 MBO 文件或整个多日目录，
-                  <strong>0 网络传输、0 额外磁盘占用</strong>，编译后按日自动合并为紧凑 Parquet。
-                </div>
-              </form>
-            ) : (
-              <form onSubmit={handleSync} className="dc-form">
-                <div className="field">
-                  <label>Binance 交易对</label>
-                  <input
-                    value={syncSymbol}
-                    onChange={(e) => setSyncSymbol(e.target.value.toUpperCase())}
-                    placeholder="BTCUSDT / ETHUSDT / SOLUSDT"
-                  />
-                </div>
-
-                <div className="form-grid">
-                  <div className="field">
-                    <label>K 线周期</label>
-                    <select value={syncTf} onChange={(e) => setSyncTf(e.target.value)}>
-                      {BINANCE_TFS.map((tf) => (
-                        <option key={tf} value={tf}>
-                          {tf}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  <div className="field">
-                    <label>拉取根数</label>
-                    <input
-                      type="number"
-                      min="100"
-                      max="1000"
-                      step="100"
-                      value={syncLimit}
-                      onChange={(e) => setSyncLimit(e.target.value)}
-                    />
-                  </div>
-                </div>
-
-                <button type="submit" className="btn-primary" disabled={syncing}>
-                  <RefreshCw size={14} className={syncing ? "spin" : ""} />{" "}
-                  {syncing ? "正在拉取..." : `同步 ${syncSymbol} (${syncTf})`}
-                </button>
-
-                <div className="dc-form-hint">
-                  通过 Binance 公开 REST API 直接拉取最新 K 线并存入 <code>backend/data/</code>，无需 API Key。
-                </div>
-              </form>
-            )}
-          </div>
-        </aside>
+              <div className="op-kv-row" style={{ padding: "6px 0" }}>
+                <span className="op-text-muted">覆盖品种</span>
+                <span>
+                  {summary.coveredSymbols} / {groups.length}
+                </span>
+              </div>
+              <div className="op-kv-row" style={{ padding: "6px 0" }}>
+                <span className="op-text-muted">累计 K 线</span>
+                <span>{formatBars(summary.totalBars)}</span>
+              </div>
+              <div className="op-kv-row" style={{ padding: "6px 0" }}>
+                <span className="op-text-muted">数据健康度</span>
+                <span className={summary.totalGaps === 0 ? "op-text-emerald" : "op-text-crimson"}>
+                  {summary.totalGaps === 0 ? "100% 完整" : `${summary.totalGaps} 处缺口`}
+                </span>
+              </div>
+              <div
+                className="op-text-muted"
+                style={{ marginTop: 10, display: "flex", alignItems: "center", gap: 6, fontSize: 11.5 }}
+              >
+                <span className="op-live-dot" />
+                <span>Parquet 文件脚 O(1) 直读已启用</span>
+              </div>
+            </div>
+          </aside>
+        </div>
       </div>
     </div>
   );

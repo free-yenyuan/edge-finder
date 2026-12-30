@@ -324,15 +324,15 @@ def simulate_prop_firm_monte_carlo(
     idx = rng.integers(0, n_days_hist, size=(n_s, horizon))
     sim_daily = port_daily[idx]  # shape (n_s, horizon)
 
-    if daily_loss_limit is not None and float(daily_loss_limit) > 0:
-        dll = abs(float(daily_loss_limit))
-        sim_daily = np.maximum(sim_daily, -dll)
+    has_dll = daily_loss_limit is not None and float(daily_loss_limit) > 0
+    dll = abs(float(daily_loss_limit)) if has_dll else 0.0
 
     eq = np.full(n_s, float(account_size), dtype=np.float64)
     peak = eq.copy()
     max_dd_seen = np.zeros(n_s, dtype=np.float64)
     status = np.zeros(n_s, dtype=np.int8)  # 0=active, 1=passed, -1=busted
     finish_day = np.full(n_s, horizon, dtype=np.int32)
+    eq_hist = np.zeros((n_s, horizon + 1), dtype=np.float64)
 
     target_eq = float(account_size) + float(profit_target)
     static_floor = float(account_size) - float(max_drawdown)
@@ -341,8 +341,10 @@ def simulate_prop_firm_monte_carlo(
     for day in range(1, horizon + 1):
         active = status == 0
         if not np.any(active):
+            eq_hist[:, day:] = eq_hist[:, day - 1 : day]
             break
-        eq[active] += sim_daily[active, day - 1]
+        day_pnl = sim_daily[:, day - 1]
+        eq[active] += day_pnl[active]
         peak[active] = np.maximum(peak[active], eq[active])
         dd_now = peak[active] - eq[active]
         max_dd_seen[active] = np.maximum(max_dd_seen[active], dd_now)
@@ -354,13 +356,31 @@ def simulate_prop_firm_monte_carlo(
         else:
             floor = np.full(n_s, static_floor, dtype=np.float64)
 
-        busted_now = active & (eq <= floor)
+        if has_dll:
+            daily_breach = active & (day_pnl <= -dll)
+            busted_now = active & ((eq <= floor) | daily_breach)
+        else:
+            busted_now = active & (eq <= floor)
         passed_now = active & (~busted_now) & (eq >= target_eq)
 
         status[busted_now] = -1
         finish_day[busted_now] = day
         status[passed_now] = 1
         finish_day[passed_now] = day
+
+        eq_hist[:, day] = np.clip(
+            eq - float(account_size), -float(max_drawdown), float(profit_target)
+        )
+
+    pcts = np.percentile(eq_hist, [10, 25, 50, 75, 90], axis=0)
+    fan_paths = {
+        "days": list(range(horizon + 1)),
+        "p10": [round(float(x), 2) for x in pcts[0]],
+        "p25": [round(float(x), 2) for x in pcts[1]],
+        "p50": [round(float(x), 2) for x in pcts[2]],
+        "p75": [round(float(x), 2) for x in pcts[3]],
+        "p90": [round(float(x), 2) for x in pcts[4]],
+    }
 
     passed_mask = status == 1
     busted_mask = status == -1
@@ -411,4 +431,5 @@ def simulate_prop_firm_monte_carlo(
         "worst_joint_day": {"date": all_dates[worst_day_idx], "pnl": round(float(port_daily[worst_day_idx]), 2)},
         "best_joint_day": {"date": all_dates[best_day_idx], "pnl": round(float(port_daily[best_day_idx]), 2)},
         "correlation_matrix": corr_matrix,
+        "fan_paths": fan_paths,
     }

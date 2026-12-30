@@ -108,6 +108,14 @@ export interface PropSimResponse {
   worst_joint_day: { date: string; pnl: number };
   best_joint_day: { date: string; pnl: number };
   correlation_matrix: number[][];
+  fan_paths?: {
+    days: number[];
+    p10: number[];
+    p25: number[];
+    p50: number[];
+    p75: number[];
+    p90: number[];
+  };
 }
 
 export interface BacktestMetrics {

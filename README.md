@@ -8,8 +8,8 @@
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10+-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![Next.js 16](https://img.shields.io/badge/Next.js-16-000000?logo=next.js&logoColor=white)](https://nextjs.org/)
 [![FastAPI](https://img.shields.io/badge/FastAPI-0.115+-009688?logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
-[![CME MBO L3](https://img.shields.io/badge/CME-GLBX.MDP3%20L3%20MBO-FF6B2C)](https://databento.com/)
-[![MCP Ready](https://img.shields.io/badge/MCP-Server%20Ready-2DD4BF)](https://modelcontextprotocol.io/)
+[![CME MBO L3](https://img.shields.io/badge/CME-GLBX.MDP3%20L3%20MBO-34D399)](https://databento.com/)
+[![MCP Ready](https://img.shields.io/badge/MCP-Server%20Ready-34D399)](https://modelcontextprotocol.io/)
 
 > ⚡ **面向 CME 期货（`GLBX.MDP3` L3 逐笔委托流）与加密货币的极速量化回测、订单流足迹复盘与 AI 自进化研究平台**
 
@@ -26,28 +26,28 @@
 
 <p align="center">
   <img src="docs/assets/preview-hub.png" alt="EdgeFinder Research Hub" width="900" /><br>
-  <sub><b>Research Hub · 策略研究总览</b> — 60/40 策略开关矩阵 + 实时净值叠加对比 + Prop Firm 考核通关率即刻模拟</sub>
+  <sub><b>策略总览 · Research Hub（Obsidian Precision）</b> — 悬浮垂直空间导航 + 策略注册库叠加对比 + 实时 Prop FHT 双屏障快检</sub>
 </p>
 
 <table>
   <tr>
     <td align="center" width="50%">
       <img src="docs/assets/preview-studio.png" alt="Strategy Studio" width="100%" /><br>
-      <sub><b>Strategy Studio · 策略研发工作台</b><br>IS → OOS → FULL 三步验证、DSR / 15-Path CPCV 统计审计、盘口队列成交敏感性</sub>
+      <sub><b>策略工作台 · Strategy Studio（70/30 非对称）</b><br>IS/OOS/FULL 验证、6 体制稳健性矩阵、Python AST Lint 编辑器、代码 Diff 历史与常驻 AI 副驾驶</sub>
     </td>
     <td align="center" width="50%">
       <img src="docs/assets/preview-orderflow.png" alt="OpenMarket Orderflow Canvas" width="100%" /><br>
-      <sub><b>Orderflow Replay · 逐笔订单流复盘</b><br>原生 Tick 步进 Bid×Ask 足迹图、Bookmap 风格 L3 热图、背靠背 Delta+VP（VAH/VWAP/POC/VAL）</sub>
+      <sub><b>单笔 L3 订单流复盘 · Orderflow Modal</b><br>原生 Tick 步进 Bid×Ask 足迹图、L3 挂单热图、背靠背 Delta+VP（VAH/VWAP/POC/VAL）与策略标注</sub>
     </td>
   </tr>
   <tr>
     <td align="center" width="50%">
       <img src="docs/assets/preview-prop-lab.png" alt="Prop & Portfolio Lab" width="100%" /><br>
-      <sub><b>Prop & Portfolio Lab · 组合与考核实验室</b><br>多策略相关性分析 + First-Hitting-Time 双屏障蒙特卡洛（Topstep / Apex 预设）</sub>
+      <sub><b>Prop 组合实验室 · Dual-Barrier Monte Carlo</b><br>多策略相关性热力图 + 真实分位路径 FHT 双屏障扇形图（含日内限亏硬熔断与 Micro/Mini 仓位推荐）</sub>
     </td>
     <td align="center" width="50%">
       <img src="docs/assets/preview-episodes.png" alt="AI Episode Replay" width="100%" /><br>
-      <sub><b>AI Episode Replay · 逐棒自进化回放</b><br>严格零未来函数 HTF/LTF 逐棒决策推演 + Reflexion 因果隔离经验卡召回</sub>
+      <sub><b>AI 逐棒自进化回放 · Reflexion Episodes</b><br>严格零未来函数 HTF/LTF 逐棒推演 + 因果隔离经验卡召回与自我进化</sub>
     </td>
   </tr>
 </table>
@@ -63,7 +63,8 @@
 | **📊 订单流足迹与 L3 热图** | 自研高分 Canvas 订单流引擎：品种最小 Tick 价格轴缩放、动态聚合 Bid×Ask 足迹图、Bookmap 风格 L3 挂单热图、背靠背 Delta + Volume Profile、自动绘制策略关键位/区域标注 |
 | **🔬 全层级微结构因子** | 开箱即用 **L1 OHLCV / L2 10 档盘口 / L3 MBO 逐笔委托流（12 维因子：OFI、吸收、冰山补墙、假墙撤单） / 滚动 Volume Profile / OPT 期权微结构雷达** |
 | **🧭 反事实复盘与 6 体制切片** | 净 R 结算、MAE/MFE 利润捕获率、平仓后扫损反转/提前止盈诊断；基于尺度无关 $R^2$ 与对数波动率 Z-Score 切分 6 种市场体制 |
-| **🎯 Prop Firm 双屏障蒙特卡洛** | 基于 First-Hitting-Time 双屏障模型评估多策略组合在 Topstep 50K/150K、Apex 50K 等规则下的通关率、爆仓率与期望资金曲线 |
+| **📝 Python 策略编辑器与代码历史** | 内置 JetBrains Mono 语法高亮、实时 Python `ast.parse` 语法与防未来函数 Lint、EdgeFinder 量化 API 自动补全、相同代码 IS/OOS/FULL 自动合并与逐行 LCS 代码 Diff 回滚 |
+| **🎯 Prop Firm 双屏障蒙特卡洛** | 基于 First-Hitting-Time 双屏障与日内限亏硬熔断模型，输出真实 `P10–P90` 分位路径扇形图、通关/爆仓概率、相关性矩阵与 Micro/Mini 合约仓位推荐 |
 | **🤖 AI 副驾驶 & Reflexion 记忆库** | 支持任意 OpenAI 兼容模型；内置逐棒自进化回测与因果隔离经验卡（`EDGE` / `PITFALL`），按余弦相似度自动召回历史经验辅助迭代 |
 | **🔌 MCP Server 外部集成** | 原生支持 Model Context Protocol（`stdio` / `streamable-http` / `sse`），外部 Agent 可直接查数、写策略、跑三步验证、追加图表标注与读写经验卡 |
 
@@ -209,9 +210,10 @@ edge-finder/
 │   └── scripts/                # 示例数据生成脚本
 ├── frontend/
 │   └── src/
-│       ├── app/                # Next.js 16 页面、Vernier Studio 视觉系统与品牌图标
-│       ├── components/         # StrategyHub、BacktestPanel、CompareView、EpisodeReplayView、
+│       ├── app/                # Next.js 16 页面、Obsidian Precision 悬浮空间导航与品牌图标
+│       ├── components/         # StrategyHub、BacktestPanel、PythonCodeEditor、CompareView、EpisodeReplayView、
 │       │                       # OpenMarketOrderflowCanvas、TradeChartModal、DataCenterView、AgentChat
+│       └── redesign/           # Obsidian Precision 样式令牌（obsidian-precision.css）与设计规范
 │       └── lib/                # API 客户端与统计显著性工具
 ├── docs/assets/                # README 产品实拍截图
 ├── start.bat                   # Windows 一键启动

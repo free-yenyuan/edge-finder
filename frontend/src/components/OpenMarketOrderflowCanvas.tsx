@@ -450,7 +450,7 @@ export function OpenMarketOrderflowCanvas({
       const c = vis[i];
       const cx = xOf(i);
       const isUp = c.close >= c.open;
-      const bodyColor = isUp ? "#2DD4BF" : "#F45B69";
+      const bodyColor = isUp ? "#34D399" : "#E15B64";
 
       const yH = yOf(c.high);
       const yL = yOf(c.low);
@@ -475,7 +475,7 @@ export function OpenMarketOrderflowCanvas({
       if (footprintActive) {
         const eps = tickSize * 1e-4;
         const loBk = Math.floor((c.low + eps) / effStep);
-        const hiBk = Math.floor(Math.max(c.low, c.high - eps) / effStep);
+        const hiBk = Math.max(loBk, Math.floor((c.high - eps) / effStep));
         const bucketMap = new Map<number, { b: number; s: number }>();
         if (c.fp && c.fp.length > 0) {
           for (const cell of c.fp) {
@@ -519,8 +519,8 @@ export function OpenMarketOrderflowCanvas({
 
           if (tot > 0) {
             ctx.fillStyle = netPos
-              ? `rgba(45, 212, 191, ${(0.10 + frac * 0.28).toFixed(2)})`
-              : `rgba(244, 91, 105, ${(0.10 + frac * 0.28).toFixed(2)})`;
+              ? `rgba(52, 211, 153, ${(0.10 + frac * 0.28).toFixed(2)})`
+              : `rgba(225, 91, 100, ${(0.10 + frac * 0.28).toFixed(2)})`;
           } else {
             ctx.fillStyle = "rgba(255, 255, 255, 0.03)";
           }
@@ -528,7 +528,7 @@ export function OpenMarketOrderflowCanvas({
 
           // Crisp POC frame inside the bar
           if (bk === pocBk && tot > 0) {
-            ctx.strokeStyle = "#E5A95C";
+            ctx.strokeStyle = "#FACC15";
             ctx.lineWidth = 1;
             ctx.strokeRect(cellX + 0.5, yTop + 0.5, cellW - 1, Math.max(1, uniformRowH - 1));
           }
@@ -544,7 +544,7 @@ export function OpenMarketOrderflowCanvas({
             ctx.font = cellW >= 68 ? "10px 'JetBrains Mono', Consolas, monospace" : "9px 'JetBrains Mono', Consolas, monospace";
 
             ctx.textAlign = "right";
-            ctx.fillStyle = tot === 0 ? "rgba(255,255,255,0.28)" : sellImb ? "#FF7A85" : "#E2E8F0";
+            ctx.fillStyle = tot === 0 ? "rgba(255,255,255,0.28)" : sellImb ? "#F4727A" : "#E2E8F0";
             ctx.fillText(fmtCompactVol(v.s), midCellX - 4, cyText);
 
             ctx.textAlign = "center";
@@ -552,7 +552,7 @@ export function OpenMarketOrderflowCanvas({
             ctx.fillText("×", midCellX, cyText);
 
             ctx.textAlign = "left";
-            ctx.fillStyle = tot === 0 ? "rgba(255,255,255,0.28)" : buyImb ? "#5EEAD4" : "#E2E8F0";
+            ctx.fillStyle = tot === 0 ? "rgba(255,255,255,0.28)" : buyImb ? "#6EE7B7" : "#E2E8F0";
             ctx.fillText(fmtCompactVol(v.b), midCellX + 4, cyText);
             ctx.restore();
           }
@@ -609,8 +609,8 @@ export function OpenMarketOrderflowCanvas({
       ctx.fillText(label, x, ty + 11.5);
     };
 
-    const entryColor = trade.side === "LONG" ? "#2DD4BF" : "#E5A95C";
-    const exitColor = trade.net_pnl >= 0 ? "#2DD4BF" : "#FB7185";
+    const entryColor = trade.side === "LONG" ? "#34D399" : "#E15B64";
+    const exitColor = trade.net_pnl >= 0 ? "#34D399" : "#E15B64";
     drawExec(data.entry_unix, trade.entry_price, `${trade.side} IN`, entryColor, true);
     drawExec(
       data.exit_unix,
@@ -738,16 +738,16 @@ export function OpenMarketOrderflowCanvas({
       for (let i = 0; i < vis.length; i++) {
         const d = vis[i].delta || 0;
         const h = (Math.abs(d) / maxDelta) * (deltaPaneH * 0.44);
-        ctx.fillStyle = d >= 0 ? "rgba(45, 212, 191, 0.65)" : "rgba(244, 91, 105, 0.65)";
+        ctx.fillStyle = d >= 0 ? "rgba(52, 211, 153, 0.65)" : "rgba(225, 91, 100, 0.65)";
         ctx.fillRect(xOf(i) - dBarW / 2, d >= 0 ? midY - h : midY, dBarW, Math.max(1, h));
       }
 
-      // Smooth CVD overlay line in champagne gold
+      // Smooth CVD overlay line in Obsidian Precision sky-blue
       const cvds = vis.map((c) => c.cvd || 0);
       const cMin = Math.min(...cvds);
       const cMax = Math.max(...cvds);
       const cSpan = Math.max(1, cMax - cMin);
-      ctx.strokeStyle = "#E5A95C";
+      ctx.strokeStyle = "#38BDF8";
       ctx.lineWidth = 1.5;
       ctx.beginPath();
       for (let i = 0; i < vis.length; i++) {
@@ -761,7 +761,7 @@ export function OpenMarketOrderflowCanvas({
       ctx.fillStyle = "#8E95A2";
       ctx.font = "9.5px 'JetBrains Mono', Consolas, monospace";
       ctx.textAlign = "left";
-      ctx.fillText("DELTA / CVD (金线)", padL + 6, deltaTop + 12);
+      ctx.fillText("DELTA / CVD", padL + 6, deltaTop + 12);
     }
 
     // 10. Bottom Time Scale
@@ -855,7 +855,7 @@ export function OpenMarketOrderflowCanvas({
                 width: 6,
                 height: 6,
                 borderRadius: "50%",
-                background: data?.has_mbo ? "#2DD4BF" : "#E5A95C",
+                background: data?.has_mbo ? "#34D399" : "#94A3B8",
                 flexShrink: 0,
               }}
               title={data?.has_mbo ? "CME GLBX.MDP3 L3 MBO 订单流" : "L1 OHLCV"}
@@ -865,10 +865,10 @@ export function OpenMarketOrderflowCanvas({
                 <span>O <strong style={{ color: "#ECEEF0", fontWeight: 500 }}>{hoveredBar.open.toFixed(2)}</strong></span>
                 <span>H <strong style={{ color: "#ECEEF0", fontWeight: 500 }}>{hoveredBar.high.toFixed(2)}</strong></span>
                 <span>L <strong style={{ color: "#ECEEF0", fontWeight: 500 }}>{hoveredBar.low.toFixed(2)}</strong></span>
-                <span>C <strong style={{ color: hoveredBar.close >= hoveredBar.open ? "#2DD4BF" : "#FB7185", fontWeight: 500 }}>{hoveredBar.close.toFixed(2)}</strong></span>
-                <span>Δ <strong style={{ color: (hoveredBar.delta ?? 0) >= 0 ? "#2DD4BF" : "#FB7185", fontWeight: 500 }}>{(hoveredBar.delta ?? 0) >= 0 ? "+" : ""}{fmtCompactVol(hoveredBar.delta ?? 0)}</strong></span>
+                <span>C <strong style={{ color: hoveredBar.close >= hoveredBar.open ? "#34D399" : "#E15B64", fontWeight: 500 }}>{hoveredBar.close.toFixed(2)}</strong></span>
+                <span>Δ <strong style={{ color: (hoveredBar.delta ?? 0) >= 0 ? "#34D399" : "#E15B64", fontWeight: 500 }}>{(hoveredBar.delta ?? 0) >= 0 ? "+" : ""}{fmtCompactVol(hoveredBar.delta ?? 0)}</strong></span>
                 {data?.has_mbo && (
-                  <span>OFI <strong style={{ color: (hoveredBar.ofi ?? 0) >= 0 ? "#2DD4BF" : "#E5A95C", fontWeight: 500 }}>{(hoveredBar.ofi ?? 0) >= 0 ? "+" : ""}{fmtCompactVol(hoveredBar.ofi ?? 0)}</strong></span>
+                  <span>OFI <strong style={{ color: (hoveredBar.ofi ?? 0) >= 0 ? "#34D399" : "#E15B64", fontWeight: 500 }}>{(hoveredBar.ofi ?? 0) >= 0 ? "+" : ""}{fmtCompactVol(hoveredBar.ofi ?? 0)}</strong></span>
                 )}
               </>
             ) : (

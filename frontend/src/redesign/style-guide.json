@@ -1,0 +1,39 @@
+{
+  "project": "EdgeFinder — Obsidian Precision",
+  "projectId": "6548648659064109023",
+  "designSystemId": "assets/118ae5c104d34186878760659020d03e",
+  "colorMode": "dark",
+  "colors": {
+    "obsidianVoid": "#08090A",
+    "carbonCanvas": "#0E0F11",
+    "slateSurface": "#131417",
+    "hoverGraphite": "#181A1D",
+    "primaryInk": "#F7F7F8",
+    "secondaryInk": "#9CA3AD",
+    "mutedPewter": "#5C6370",
+    "hairlineBorder": "rgba(255, 255, 255, 0.08)",
+    "interactiveBorder": "rgba(255, 255, 255, 0.16)",
+    "calibratedEmerald": "#34D399",
+    "emeraldWash": "rgba(52, 211, 153, 0.12)",
+    "functionalCrimson": "#E15B64",
+    "crimsonWash": "rgba(225, 91, 100, 0.12)"
+  },
+  "typography": {
+    "sans": ["Geist", "IBM Plex Sans", "Noto Sans SC", "sans-serif"],
+    "mono": ["JetBrains Mono", "ui-monospace", "SFMono-Regular", "monospace"],
+    "trackingDisplay": "-0.03em",
+    "tabularNums": true
+  },
+  "radius": {
+    "panel": "10px",
+    "subpanel": "8px",
+    "button": "6px",
+    "badge": "4px"
+  },
+  "spacing": {
+    "voidMargin": "8px",
+    "dockWidth": "220px",
+    "headerHeight": "44px",
+    "gutter": "12px"
+  }
+}

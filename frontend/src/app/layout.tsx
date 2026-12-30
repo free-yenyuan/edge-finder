@@ -26,7 +26,15 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="zh-CN" className={`${ibmPlex.variable} ${jetbrainsMono.variable}`} suppressHydrationWarning>
+    <html lang="zh-Hans" className={`${ibmPlex.variable} ${jetbrainsMono.variable}`} suppressHydrationWarning>
+      <head>
+        <link rel="preconnect" href="https://fonts.loli.net" />
+        <link rel="preconnect" href="https://gstatic.loli.net" crossOrigin="anonymous" />
+        <link
+          rel="stylesheet"
+          href="https://fonts.loli.net/css2?family=Noto+Sans+SC:wght@400;500;600;700&display=swap"
+        />
+      </head>
       <body suppressHydrationWarning>{children}</body>
     </html>
   );

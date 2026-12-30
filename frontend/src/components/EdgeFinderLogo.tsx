@@ -39,8 +39,8 @@ export function EdgeFinderLogo({ size = 22 }: { size?: number }) {
         strokeLinejoin="round"
       />
       {/* Signal Orange precision apex spark */}
-      <circle cx="24.8" cy="9.8" r="2.6" fill="#FF6B2C" />
-      <circle cx="24.8" cy="9.8" r="5" fill="#FF6B2C" fillOpacity="0.22" />
+      <circle cx="24.8" cy="9.8" r="2.6" fill="#34D399" />
+      <circle cx="24.8" cy="9.8" r="5" fill="#34D399" fillOpacity="0.22" />
     </svg>
   );
 }

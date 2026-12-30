@@ -1087,17 +1087,22 @@ def get_trade_candles(
 
     # Aggregate real 1s MBO ticks into exact tick-aligned per-bar Bid×Ask Footprint + Heatmap buckets
     bar_footprints: dict[int, dict[int, list[float]]] = {}
-    if has_mbo and target_tf != "1s" and len(sub_ts) <= 260:
+    if has_mbo and target_tf != "1s" and len(sub_ts) <= 600:
         try:
             df_1s = data_loader.load_market_data(strat["symbol"], "1s")
             if len(df_1s) > 0 and "mbo_trade_buy_vol" in df_1s.columns:
                 ts1 = df_1s["timestamp"].to_numpy(dtype="datetime64[ns]", copy=False).astype(np.int64, copy=False)
                 w_start = int(ts_ns[int(idx_arr[0])])
-                tf_sec = int(sub_ts[1] - sub_ts[0]) if len(sub_ts) > 1 else 60
+                if len(sub_ts) > 1:
+                    _diffs = np.diff(sub_ts)
+                    _pos_diffs = _diffs[_diffs > 0]
+                    tf_sec = int(np.min(_pos_diffs)) if len(_pos_diffs) > 0 else 60
+                else:
+                    tf_sec = 60
                 w_end = int(ts_ns[int(idx_arr[-1])]) + max(1, tf_sec) * 1_000_000_000
                 i0 = int(np.searchsorted(ts1, w_start, side="left"))
                 i1 = int(np.searchsorted(ts1, w_end, side="right"))
-                if 0 <= i0 < i1 and (i1 - i0) <= 120_000:
+                if 0 <= i0 < i1 and (i1 - i0) <= 1_200_000:
                     s_ts = (ts1[i0:i1] // 1_000_000_000).astype(np.int64)
                     s_c = df_1s["close"].to_numpy(dtype=np.float64, copy=False)[i0:i1]
                     s_bv = df_1s["mbo_trade_buy_vol"].to_numpy(dtype=np.float64, copy=False)[i0:i1]
@@ -1162,21 +1167,39 @@ def get_trade_candles(
         last_t = t_sec
         bv = float(sub_buy[i])
         sv = float(sub_sell[i])
+        vol_i = float(sub_v[i])
+        if bv + sv <= 0.0 and vol_i > 0.0:
+            bar_rng_i = max(float(sub_h[i]) - float(sub_l[i]), 1e-9)
+            buy_frac_i = min(0.9, max(0.1, (float(sub_c[i]) - float(sub_l[i])) / bar_rng_i))
+            bv = vol_i * buy_frac_i
+            sv = vol_i * (1.0 - buy_frac_i)
         delta = bv - sv
         cvd_acc += delta
         ofi = float((sub_add_b[i] - sub_cxl_b[i]) - (sub_add_a[i] - sub_cxl_a[i]))
 
         bk_lo = int(np.floor((float(sub_l[i]) + eps) / cluster_step))
-        bk_hi = int(np.floor((max(float(sub_l[i]), float(sub_h[i]) - eps)) / cluster_step))
+        bk_hi = max(bk_lo, int(np.floor((float(sub_h[i]) + eps) / cluster_step)))
 
         fp_map = bar_footprints.get(i)
         fp_cells: list[dict[str, float]] = []
+        used_real_fp = False
         if fp_map:
-            for bk in sorted(fp_map.keys()):
-                if bk < bk_lo or bk > bk_hi:
+            clamped_fp: dict[int, list[float]] = {}
+            fp_trade_vol = 0.0
+            for bk, vals in fp_map.items():
+                if vals[0] + vals[1] + vals[2] + vals[3] <= 0:
                     continue
-                vals = fp_map[bk]
-                if vals[0] + vals[1] + vals[2] + vals[3] > 0:
+                cbk = max(bk_lo, min(bk_hi, bk))
+                acc_c = clamped_fp.setdefault(cbk, [0.0, 0.0, 0.0, 0.0])
+                acc_c[0] += vals[0]
+                acc_c[1] += vals[1]
+                acc_c[2] += vals[2]
+                acc_c[3] += vals[3]
+                fp_trade_vol += vals[0] + vals[1]
+            if fp_trade_vol > 0.0 or (bv + sv <= 0.0):
+                used_real_fp = True
+                for bk in sorted(clamped_fp.keys()):
+                    vals = clamped_fp[bk]
                     fp_cells.append({
                         "p": round(bk * cluster_step, 4),
                         "b": round(vals[0], 1),
@@ -1189,15 +1212,20 @@ def get_trade_candles(
                     acc[1] += vals[1]
                     acc[2] += vals[2]
                     acc[3] += vals[3]
-        else:
-            if bk_hi - bk_lo > 80:
-                bk_hi = bk_lo + 80
-            # Distribute bar buy/sell continuously across [low, high] using triangular body-weighted profile
-            n_lvls = max(1, bk_hi - bk_lo + 1)
+
+        if not used_real_fp:
+            # Distribute bar buy/sell across the FULL [low, high] using an adaptive tick-aligned step (never truncate bk_hi)
+            bar_span = max(0.0, float(sub_h[i]) - float(sub_l[i]))
+            fb_step = max(cluster_step, bar_span / 40.0)
+            fb_mult = max(1, int(np.ceil(fb_step / cluster_step)))
+            fb_bks = list(range(bk_lo, bk_hi + 1, fb_mult))
+            if not fb_bks or fb_bks[-1] != bk_hi:
+                fb_bks.append(bk_hi)
             mid_bk = (float(sub_o[i]) + float(sub_c[i])) / (2.0 * cluster_step)
-            weights = [max(0.25, 1.0 - abs(bk - mid_bk) / max(1.0, n_lvls)) for bk in range(bk_lo, bk_hi + 1)]
+            half_span_bk = max(1.0, (bk_hi - bk_lo) * 0.5)
+            weights = [max(0.25, 1.0 - 0.75 * abs(bk - mid_bk) / half_span_bk) for bk in fb_bks]
             w_sum = sum(weights) or 1.0
-            for idx_b, bk in enumerate(range(bk_lo, bk_hi + 1)):
+            for idx_b, bk in enumerate(fb_bks):
                 frac = weights[idx_b] / w_sum
                 cb = bv * frac
                 cs = sv * frac
